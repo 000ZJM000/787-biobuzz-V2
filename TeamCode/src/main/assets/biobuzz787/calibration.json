@@ -1,0 +1,70 @@
+{
+  "schemaVersion": 2,
+  "updatedAt": "baseline-config",
+  "robotGeometry": {
+    "tileIn": 24.0,
+    "fieldIn": 144.0,
+    "centerFromRearEdgeIn": 7.461,
+    "centerFromLeftEdgeIn": 7.76,
+    "smallBallLaunchForwardMm": -148.36,
+    "smallBallLaunchLeftMm": 0.0,
+    "bigBallLaunchForwardMm": -17.99,
+    "bigBallLaunchLeftMm": 0.0,
+    "shooterBoreOffsetDeg": 180.0,
+    "mecanumEffectiveRadiusIn": 12.5,
+    "mecanumStrafeScale": 1.1728894,
+    "pinpointXPodOffsetMm": -84.0,
+    "pinpointYPodOffsetMm": 160.875
+  },
+  "voltageCompensation": {
+    "nominalVolts": 12.0,
+    "enableFlywheelVoltageComp": true,
+    "enableChassisVoltageComp": true,
+    "enableManualDriveVoltageComp": false
+  },
+  "goals": {
+    "redGoalForwardIn": 73.2,
+    "redGoalRightIn": 48.0,
+    "blueGoalForwardIn": 73.2,
+    "blueGoalRightIn": 96.0
+  },
+  "chassisAimPid": {
+    "kP": 1.56,
+    "kI": 0.0,
+    "kD": 0.0965,
+    "kS": 0.0,
+    "maxTurn": 0.80,
+    "nominalVolts": 12.0,
+    "steadyErrorDeg": 2.0,
+    "source": "teleop01_baseline"
+  },
+  "chassisPidHistory": [],
+  "flywheelPidHistory": [],
+  "flywheel": {
+    "defaultRpm": 3600.0,
+    "kP": 0.00199,
+    "kI": 0.0,
+    "kD": 0.00024,
+    "kF": 0.00020,
+    "calRpmRed": 3600.0,
+    "calRpmBlue": 3600.0,
+    "calSmallPitchRed": 0.47,
+    "calSmallPitchBlue": 0.47,
+    "calBigPitchRed": 0.15,
+    "calBigPitchBlue": 0.15,
+    "voltageModelCalibrated": false,
+    "refRpm": 5200.0,
+    "kSVolts": 0.45,
+    "kVVolts": 10.5,
+    "kQVolts": 0.0,
+    "rmsVoltsErr": 0.0,
+    "pid12vCalibrated": false,
+    "pid12vKp": 2.0,
+    "pid12vKi": 1.2,
+    "pid12vKd": 0.01
+  },
+  "gridCalibration": {
+    "left": [],
+    "right": []
+  }
+}
