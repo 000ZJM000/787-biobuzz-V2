@@ -53,10 +53,10 @@ public final class RobotConfig {
     public static EncoderDirection PINPOINT_X_POD_DIR = EncoderDirection.REVERSED;
     public static EncoderDirection PINPOINT_Y_POD_DIR = EncoderDirection.REVERSED;
     public static double PINPOINT_X_POD_OFFSET_MM = -84.0;
-    public static double PINPOINT_Y_POD_OFFSET_MM = 160.875;
+    public static double PINPOINT_Y_POD_OFFSET_MM = -160.875;
 
     public static boolean ENABLE_HUB_IMU_FUSION = true;
-    public static double HUB_IMU_HEADING_BLEND = 0.15;
+    public static double HUB_IMU_HEADING_BLEND = 0.0;
 
     // ==================== CAD Geometry & Field Frame ====================
     public static double TILE_IN = 24.0;
@@ -77,12 +77,15 @@ public final class RobotConfig {
     public static double MECANUM_STRAFE_SCALE = 76.350186 / 65.095790;
 
     // ==================== Goals & Hysteresis ====================
-    public static double RED_GOAL_FORWARD_IN = 73.2;
-    public static double RED_GOAL_RIGHT_IN = 48.0;
-    public static double BLUE_GOAL_FORWARD_IN = 73.2;
-    public static double BLUE_GOAL_RIGHT_IN = 96.0;
+    public static double RED_GOAL_FORWARD_IN = 48.0;
+    public static double RED_GOAL_RIGHT_IN = 73.2;
+    public static double BLUE_GOAL_FORWARD_IN = 96.0;
+    public static double BLUE_GOAL_RIGHT_IN = 73.2;
+    public static double GOAL_SWITCH_TO_BLUE_FORWARD_IN = 75.0;
+    public static double GOAL_SWITCH_TO_RED_FORWARD_IN = 69.0;
     public static double GOAL_SWITCH_TO_BLUE_RIGHT_IN = 75.0;
     public static double GOAL_SWITCH_TO_RED_RIGHT_IN = 69.0;
+    public static double HALF_FIELD_DIVIDER_RIGHT_IN = 72.0;
 
     // ==================== Battery Voltage Compensation ====================
     public static boolean ENABLE_FLYWHEEL_VOLTAGE_COMP = true;
@@ -110,7 +113,6 @@ public final class RobotConfig {
     public static double STICK_DEADZONE = 0.05;
     public static double TRIGGER_DEADZONE = 0.01;
 
-    public static double RT_AIM_THRESHOLD = 0.50;
     public static double RT_RELEASE_THRESHOLD = 0.50;
     public static double RT_FIRE_THRESHOLD = 0.85;
     public static double GP2_TRIGGER_THRESHOLD = 0.50;
@@ -144,6 +146,7 @@ public final class RobotConfig {
     // Intake & transfer powers
     public static double INTAKE_POWER = 1.0;
     public static double TRANSFER_POWER = 1.0;
+    public static double TELEOP_TRANSFER_POWER = 0.9;
     public static double TRANSFER_REVERSE_POWER = -0.35;
     public static double INTAKE_REVERSE_POWER = -1.0;
     public static double GP2_REVERSE_POWER = 0.80;
@@ -151,6 +154,32 @@ public final class RobotConfig {
     // ==================== PedroPathing & Autonomous ====================
     public static boolean ENABLE_PEDRO_VOLTAGE_COMP = true;
     public static boolean ENABLE_OPEN_LOOP_DASH_VOLTAGE_COMP = true;
+    public static double PEDRO_MAX_POWER = 1.0;
+    public static boolean PEDRO_DOWNSCALE_ABOVE_12V = false;
+
+    public static double PEDRO_MAX_PATH_SPEED = 1.0;
+    public static double PEDRO_MAX_ACCEL = 0.0; // <= 0 uses ForesightConfig.Constraint.NONE
+    public static double PEDRO_MAX_VEL = 0.0;   // <= 0 uses ForesightConfig.Constraint.NONE
+    public static double PEDRO_MAX_DECEL = 0.0; // <= 0 uses ForesightConfig.Constraint.NONE
+    public static double PEDRO_MAX_BRAKE_POWER = 0.85;
+    public static double PEDRO_BRAKE_AGGRESSION = 1.30;
+    public static double PEDRO_COAST_KV = 0.01335087059504063;
+    public static double PEDRO_BRAKE_KV = 0.015;
+    public static double PEDRO_HEADING_P = 3.6;
+    public static double PEDRO_HEADING_DRIVE_RATIO = 0.28;
+    public static double PEDRO_HEADING_DEV_TOL_DEG = 28.0;
+    public static double PEDRO_TRANS_DEV_TOL_IN = 6.0;
+    public static double PEDRO_HOLD_TRANS_SCALE = 0.85;
+    public static double PEDRO_HOLD_HEADING_SCALE = 0.75;
+    public static double PEDRO_LINEAR_BRAKE_FWD = 0.085;
+    public static double PEDRO_LINEAR_BRAKE_STRAFE = 0.048;
+    public static double PEDRO_QUAD_BRAKE_FWD = 0.00060;
+    public static double PEDRO_QUAD_BRAKE_STRAFE = 0.00140;
+    public static double PEDRO_MAX_FWD_VEL = 76.35018619681838;
+    public static double PEDRO_MAX_STRAFE_VEL = 65.0957899199647;
+    public static double PEDRO_NAT_FWD_DECEL = 65.0;
+    public static double PEDRO_NAT_STRAFE_DECEL = 141.62627008191924;
+    public static boolean PEDRO_COSINE_SCALE = false;
 
     public static double AUTO_TIME_LIMIT_SEC = 29.5;
     public static double AUTO_POS_TOL_IN = 2.0;
@@ -162,14 +191,24 @@ public final class RobotConfig {
     public static double AUTO_STALL_YAW_DEG_S = 10.0;
 
     // Active feeding duration after flywheel reaches speed and aim locks prior to Path 1, plus max spinup cap.
-    public static double AUTO_PRE_PATH1_SHOOT_SEC = 1.0;
-    public static double AUTO_PRE_PATH1_SPINUP_MAX_SEC = 3.5;
-    public static double AUTO_PATH1_DASH_SEC = 0.5;
-    public static double AUTO_PATH1_DASH_POWER = 0.8;
-    public static double AUTO_FLOWER_DASH_SEC = 1.0;
+    public static double AUTO_PRE_PATH1_SHOOT_SEC = 1.5;
+    public static double AUTO_PRE_PATH1_SPINUP_MAX_SEC = 4.0;
+    public static double AUTO_FIRST_SHOT_INTAKE_POWER = 0.8;
+    public static double AUTO_FIRST_SHOT_TRANSFER_POWER = 0.8;
+    public static double AUTO_PATH1_DASH_SEC = 0.6;
+    public static double AUTO_PATH1_DASH_POWER = 0.6;
+    public static double AUTO_FLOWER_DASH_SEC = 0.6;
     public static double AUTO_FLOWER_DASH_POWER = 0.8;
     public static double AUTO_FLOWER_INTAKE_TAIL_SEC = 0.5;
     public static double AUTO_DEFAULT_SHOOT_WAIT_SEC = 1.0;
+    public static double AUTO_PATH4_SHOVEL_FRACTION = 0.25;
+    public static double AUTO_PATH5_SHOVEL_FRACTION = 0.25;
+    public static double AUTO_PATH6_SHOVEL_FRACTION = 0.50;
+    public static double AUTO_FIXED_RPM = 3600.0;
+    public static double AUTO_FIXED_SMALL_PITCH = 0.47;
+    public static double AUTO_FIXED_BIG_PITCH = 0.15;
+    public static double AUTO_PRE_OPEN_REVERSE_SEC = 0.10;
+    public static double AUTO_PRE_OPEN_REVERSE_POWER = -1.0;
 
     private RobotConfig() {}
 

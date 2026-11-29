@@ -35,8 +35,8 @@ public final class HybridLocalizer {
     private static final String TAG = "BioBuzzV2Loc";
 
     private static final double HEADING_GRACE_SEC = 0.50;
-    private static final double POSITION_GRACE_SEC = 0.35;
-    private static final double SET_POSE_GRACE_SEC = 0.18;
+    private static final double POSITION_GRACE_SEC = 0.25;
+    private static final double SET_POSE_GRACE_SEC = 0.15;
     private static final double RESET_MIN_WAIT_SEC = 0.35;
     private static final double READ_RETRY_SEC = 0.05;
     private static final double MAX_READ_RETRY_SEC = 0.50;
@@ -47,13 +47,13 @@ public final class HybridLocalizer {
     private static final double MAX_POS_RATE_IPS = 5000.0 / RobotConfig.MM_PER_INCH;
     private static final double POS_SLACK_IN = 120.0 / RobotConfig.MM_PER_INCH;
 
-    private static final double HUB_SYNC_PERIOD_SEC = 0.03;
+    private static final double HUB_SYNC_PERIOD_SEC = 0.05;
     private static final double HUB_RETRY_SEC = 0.50;
-    private static final double HUB_VERIFY_WINDOW_SEC = 1.2;
+    private static final double HUB_VERIFY_WINDOW_SEC = 1.0;
     private static final double HUB_VERIFY_MIN_TURN_RAD = Math.toRadians(10.0);
-    private static final double HUB_VERIFY_ABS_TOL_RAD = Math.toRadians(4.5);
+    private static final double HUB_VERIFY_ABS_TOL_RAD = Math.toRadians(4.0);
     private static final double HUB_VERIFY_REL_TOL = 0.30;
-    private static final int HUB_MISMATCH_LIMIT = 3;
+    private static final int HUB_MISMATCH_LIMIT = 2;
 
     private final GoBildaPinpointDriver device;
     private final IMU hubImu;
@@ -213,9 +213,9 @@ public final class HybridLocalizer {
         double readStart = Maths.time();
         battery.update(readStart);
         ensureHubImuOrientation();
-        readHubImuBackground(readStart);
 
         if (device == null) {
+            readHubImuBackground(readStart);
             hubOnlyMode = hubImuAvailable;
             if (!tryHubFallback(readStart, "无 Pinpoint", wasUsingHub)) {
                 status = "找不到 " + RobotConfig.PINPOINT;
@@ -223,6 +223,7 @@ public final class HybridLocalizer {
             return;
         }
         if (!started) {
+            if (!hubSynced) readHubImuBackground(readStart);
             tryHubFallback(readStart, "Pinpoint 未启动", wasUsingHub);
             return;
         }
@@ -303,16 +304,7 @@ public final class HybridLocalizer {
             }
 
             if (needsAnchor) {
-                // Mid-match Pinpoint IMU glitch: if Hub IMU is verified & synced, auto-recover Pinpoint!
-                if (hubImuReady() && hubImuVerified && anchored && Double.isFinite(lastHubYaw)) {
-                    double recoveredHeading = Maths.wrap(lastHubYaw + hubYawOffset);
-                    if (anchor(forwardIn, -leftIn, recoveredHeading)) {
-                        RobotLog.ww(TAG, "Auto-recovered Pinpoint after mid-match reset via Hub IMU (hdg=%.1f deg)",
-                                Math.toDegrees(recoveredHeading));
-                        return;
-                    }
-                }
-                status = "Pinpoint 需重对齐，回角落按 Y/Start";
+                status = "Pinpoint 需重对齐，回起点按 Start";
                 tryHubFallback(now, "Pinpoint 需重对齐", wasUsingHub);
             } else {
                 if (wasUsingHub) {
@@ -419,18 +411,8 @@ public final class HybridLocalizer {
             return;
         }
 
-        if (usingHubImu && hasPrevLocalSample) {
-            // During Hub IMU heading fallback, dead-reckon XY incrementally from local deltas
-            double dLocX = localXIn - prevLocalXIn;
-            double dLocY = localYIn - prevLocalYIn;
-            double dRot = Maths.wrap(headingRad - observedYaw);
-            double c = Math.cos(dRot), s = Math.sin(dRot);
-            forwardIn += c * dLocX - s * dLocY;
-            leftIn += s * dLocX + c * dLocY;
-        } else {
-            forwardIn = localXIn;
-            leftIn = localYIn;
-        }
+        forwardIn = localXIn;
+        leftIn = localYIn;
         prevLocalXIn = localXIn;
         prevLocalYIn = localYIn;
         hasPrevLocalSample = true;
@@ -527,7 +509,12 @@ public final class HybridLocalizer {
     }
 
     public boolean anchorManualCorner() {
-        return anchor(RobotConfig.CENTER_FROM_REAR_EDGE_IN, RobotConfig.CENTER_FROM_LEFT_EDGE_IN, 0.0);
+        if (device == null) {
+            return hubImuAvailable
+                    && anchor(RobotConfig.CENTER_FROM_REAR_EDGE_IN, RobotConfig.CENTER_FROM_LEFT_EDGE_IN, 0.0);
+        }
+        return canAnchorPosition()
+                && anchor(RobotConfig.CENTER_FROM_REAR_EDGE_IN, RobotConfig.CENTER_FROM_LEFT_EDGE_IN, 0.0);
     }
 
     /** Continuous Hub IMU yaw reset (matching Teleop01 gamepad2.y) without breaking field heading. */
@@ -548,9 +535,10 @@ public final class HybridLocalizer {
         }
     }
 
+    /** True if live Pinpoint registers appear freshly reset around (0, 0, 0) (matching hangzhou1 15 mm / 1 deg). */
     public boolean looksHardwareReset() {
         return canAnchorPosition()
-                && Math.hypot(localXIn, localYIn) < 0.75
+                && Math.hypot(localXIn, localYIn) < 0.60
                 && Math.abs(Maths.wrap(sensorYaw)) < Math.toRadians(1.0);
     }
 
@@ -625,21 +613,17 @@ public final class HybridLocalizer {
 
     private void syncAndFuseHubImu(double sampleTime, double now, boolean forceSync) {
         if (!RobotConfig.ENABLE_HUB_IMU_FUSION || !hubImuAvailable || now < nextHubRetry) return;
+        if (!forceSync && now < nextHubSync) return;
         try {
             double hubStart = Maths.time();
             double hubYaw = readHubYawDirect();
-            double hubRate = readHubYawRateDirect();
-            double hubEnd = Maths.time();
             if (!Double.isFinite(hubYaw)) return;
-            if (!Double.isFinite(hubRate) || Math.abs(hubRate) > MAX_YAW_RATE) hubRate = 0.0;
-
-            lastHubYaw = hubYaw;
-            lastHubRate = hubRate;
+            double hubEnd = Maths.time();
 
             double lag = Maths.clip((hubStart + 0.5 * (hubEnd - hubStart)) - sampleTime, 0.0, 0.02);
             double alignedPinpointHeading = Maths.wrap(headingRad + yawRateRadPerSec * lag);
 
-            // Cross-verify Hub IMU orientation against Pinpoint over turns >= 10 deg
+            // Cross-verify Hub IMU orientation against Pinpoint over turns >= 10 deg (matching hangzhou1)
             if (!forceSync && now >= setPoseGraceUntil) {
                 if (!Double.isFinite(verifyTime) || now - verifyTime > HUB_VERIFY_WINDOW_SEC) {
                     verifyPinpointYaw = alignedPinpointHeading;
@@ -670,26 +654,12 @@ public final class HybridLocalizer {
                 }
             }
 
-            if (forceSync || !hubSynced) {
-                hubYawOffset = Maths.wrap(alignedPinpointHeading - hubYaw);
-                hubSynced = true;
-                headingDiscrepancyRad = 0.0;
-            } else if (!hubImuMismatch) {
-                double hubHeading = Maths.wrap(hubYaw + hubYawOffset);
-                headingDiscrepancyRad = Maths.wrap(hubHeading - alignedPinpointHeading);
-                // Complementary fusion: Hub IMU smooths short-term Pinpoint latency, while offset slowly tracks Hub gyro drift
-                double blend = Maths.clip(RobotConfig.HUB_IMU_HEADING_BLEND, 0.0, 0.40);
-                if (hubImuVerified && Math.abs(headingDiscrepancyRad) < Math.toRadians(6.0)) {
-                    headingRad = Maths.wrap(headingRad + blend * headingDiscrepancyRad);
-                    yawRateRadPerSec = (1.0 - blend) * yawRateRadPerSec + blend * hubRate;
-                }
-                if (now >= nextHubSync) {
-                    // Slow offset alignment (0.15 per sync tick) rejects Hub IMU drift to Pinpoint reference
-                    hubYawOffset = Maths.wrap(hubYawOffset - 0.15 * headingDiscrepancyRad);
-                    nextHubSync = now + HUB_SYNC_PERIOD_SEC;
-                }
-            }
+            hubYawOffset = Maths.wrap(alignedPinpointHeading - hubYaw);
+            lastHubYaw = hubYaw;
+            hubSynced = true;
+            headingDiscrepancyRad = 0.0;
             hubImuError = "";
+            nextHubSync = now + HUB_SYNC_PERIOD_SEC;
         } catch (RuntimeException failure) {
             nextHubRetry = now + HUB_RETRY_SEC;
             hubImuError = failure.getClass().getSimpleName();
@@ -701,8 +671,7 @@ public final class HybridLocalizer {
                 || !hubImuAvailable || hubImuMismatch || now < nextHubRetry) {
             return false;
         }
-        // If not synced yet (e.g. Pinpoint completely absent), still allow relative Hub IMU heading for manual headless
-        if (!hubSynced && device != null && anchored) return false;
+        if (device != null && (!anchored || !hubSynced)) return false;
         try {
             double hubYaw = readHubYawDirect();
             double hubRate = readHubYawRateDirect();
@@ -745,7 +714,7 @@ public final class HybridLocalizer {
 
     public boolean isHeadingUsable() {
         if (hubOnlyMode && hubImuAvailable) return Double.isFinite(headingRad);
-        return (isAnchored() || (usingHubImu && (anchored || hubSynced)))
+        return (isAnchored() || (usingHubImu && anchored))
                 && Maths.time() - lastHeadingTime <= HEADING_GRACE_SEC
                 && Double.isFinite(headingRad);
     }

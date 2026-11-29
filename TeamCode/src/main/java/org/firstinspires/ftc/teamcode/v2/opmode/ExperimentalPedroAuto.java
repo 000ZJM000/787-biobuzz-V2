@@ -2,8 +2,11 @@ package org.firstinspires.ftc.teamcode.v2.opmode;
 
 import com.pedropathing.follower.Follower;
 import com.pedropathing.math.Pose;
+import com.pedropathing.math.Velocity;
 import com.pedropathing.paths.CompoundPath;
 import com.pedropathing.paths.Path;
+import com.pedropathing.paths.PathSegment;
+import com.pedropathing.paths.curves.Curve;
 import com.qualcomm.robotcore.eventloop.opmode.Autonomous;
 import com.qualcomm.robotcore.eventloop.opmode.LinearOpMode;
 import com.qualcomm.robotcore.hardware.DcMotor;
@@ -19,6 +22,7 @@ import org.firstinspires.ftc.teamcode.v2.auto.PedroRouteLoader.Route;
 import org.firstinspires.ftc.teamcode.v2.config.CalibrationStore;
 import org.firstinspires.ftc.teamcode.v2.config.CalibrationStore.FlywheelCalibrationData;
 import org.firstinspires.ftc.teamcode.v2.config.RobotConfig;
+import org.firstinspires.ftc.teamcode.v2.config.RobotStateStorage;
 import org.firstinspires.ftc.teamcode.v2.core.BatteryVoltage;
 import org.firstinspires.ftc.teamcode.v2.core.ControlLoop;
 import org.firstinspires.ftc.teamcode.v2.core.Maths;
@@ -38,11 +42,15 @@ import java.util.Locale;
  * - Hybrid Pinpoint + Control Hub IMU localization & Auto->TeleOp handoff
  * - NO chassis auto-aim: shoots strictly along the PP-programmed headings while waiting for
  *   12 V compensated flywheel RPM readiness & feeding cleanly
- * - Continuous Path 2 -> Path 3 CompoundPath chaining, midpoint shovel triggers on Path 5 & 6,
- *   and timed open-loop dashes + intake tails on Paths 1, 4, and 6
+ * - Continuous Path 2 -> Path 3 CompoundPath chaining, 1/4-path shovel triggers on Path 4 & 5,
+ *   midpoint shovel trigger on Path 6, and timed open-loop dashes + intake tails on Paths 1, 4, and 6
  * - Zero-crash robustness: all hardware/asset exceptions are caught cleanly.
  */
-@Autonomous(name = "05 787C 实验自动 Experimental", group = "787C V2")
+@Autonomous(
+        name = "05 787C 实验自动 Experimental",
+        group = "787C V2",
+        preselectTeleOp = BioBuzzV2TeleOp.OPMODE_NAME
+)
 public final class ExperimentalPedroAuto extends LinearOpMode {
     private static final String TAG = "BioBuzzV2ExpAuto";
     private static final double[] LEG_TIMEOUT_SEC = {4.5, 4.5, 3.5, 3.5, 3.5, 5.5, 6.5, 4.5};
@@ -55,8 +63,8 @@ public final class ExperimentalPedroAuto extends LinearOpMode {
         STOPPED
     }
 
-    private interface MidpointCallback {
-        void onMidpoint();
+    private interface ProgressCallback {
+        void onProgressReached();
     }
 
     private CalibrationStore store;
@@ -73,13 +81,15 @@ public final class ExperimentalPedroAuto extends LinearOpMode {
     private double matchStartTime = 0.0;
     private double lastLoopTime = 0.0;
     private double nextTelemetryTime = 0.0;
-    private double nextHandoffPublishTime = 0.0;
     private String stageStatus = "初始化";
+    private String fatalError = null;
     private int timedOutLegs = 0;
 
     @Override
     public void runOpMode() throws InterruptedException {
+        boolean autoStarted = false;
         try {
+            RobotStateStorage.clearAutoPose();
             store = new CalibrationStore(hardwareMap != null ? hardwareMap.appContext : null);
             store.applyOverridesToRobotConfig();
             AutoTeleOpHandoff.clear(store);
@@ -94,6 +104,7 @@ public final class ExperimentalPedroAuto extends LinearOpMode {
 
             FlywheelCalibrationData fwCal = store.readFlywheelCalibration();
             shooter.applyFlywheelConfig(fwCal);
+            shooter.setPitches(RobotConfig.AUTO_FIXED_SMALL_PITCH, RobotConfig.AUTO_FIXED_BIG_PITCH);
             shooter.setGatesOpen(false);
             shooter.setIntakeTransfer(0.0, 0.0);
             shooter.setShovelHigh(true);
@@ -142,12 +153,19 @@ public final class ExperimentalPedroAuto extends LinearOpMode {
                             : "12.0V默认");
                     telemetry.addData("路线来源", "%s (%d 段)", route.source, route.legs.size());
                     telemetry.addData("Pinpoint", "%s | %s", localizer.getStatus(), localizer.getFusionSummary());
+                    telemetry.addData("Pinpoint 偏移(mm)", "X=%.1f Y=%.3f (blend=%.2f)",
+                            RobotConfig.PINPOINT_X_POD_OFFSET_MM, RobotConfig.PINPOINT_Y_POD_OFFSET_MM,
+                            RobotConfig.HUB_IMU_HEADING_BLEND);
                     telemetry.addData("初始化锚定", initAnchored ? "已锁定起点" : "等待校零完成");
                     telemetry.addData("起点(PP)", "(%.2f, %.2f) in | %.0f°",
                             route.start.x(), route.start.y(), Math.toDegrees(route.start.heading()));
                     telemetry.addData("当前(V2)", "右 %.1f / 前 %.1f in | 车头 %+.1f°",
                             localizer.getRightIn(), localizer.getForwardIn(), Math.toDegrees(localizer.getHeadingRad()));
-                    telemetry.addData("射表 / 飞轮", "%s | %s", shotModel.summary(), shooter.getVoltageModelSummary());
+                    telemetry.addData("飞轮 / 固定参数", "%.0f RPM | 小%.2f 大%.2f | 开闸前反转%.2fs | %s",
+                            RobotConfig.AUTO_FIXED_RPM, RobotConfig.AUTO_FIXED_SMALL_PITCH,
+                            RobotConfig.AUTO_FIXED_BIG_PITCH, RobotConfig.AUTO_PRE_OPEN_REVERSE_SEC,
+                            shooter.getVoltageModelSummary());
+                    telemetry.addData("自动结束预选", "%s | RobotStateStorage接续", BioBuzzV2TeleOp.OPMODE_NAME);
                     telemetry.addLine("保持底盘静止等待校零完成后按 START 启动（按PP航向射击，无底盘自瞄）");
                     telemetry.update();
                 }
@@ -155,6 +173,7 @@ public final class ExperimentalPedroAuto extends LinearOpMode {
             }
             if (isStopRequested()) return;
 
+            autoStarted = true;
             double settleDeadline = Maths.time() + 0.6;
             while (!initAnchored && opModeIsActive() && Maths.time() < settleDeadline) {
                 controlLoop.beginFrame();
@@ -168,30 +187,13 @@ public final class ExperimentalPedroAuto extends LinearOpMode {
                 pedroLocalizer.anchorPedroPose(route.start);
             }
 
-            publishHandoffNow();
+            recordAutoPose();
             matchStartTime = lastLoopTime = Maths.time();
             executeExperimentalRoute(route);
-
-            while (opModeIsActive() && !isStopRequested()) {
-                double now = controlLoop.beginFrame();
-                lastLoopTime = now;
-                battery.update(now);
-                pedroLocalizer.update();
-                publishHandoffThrottled(now);
-                if (now >= nextTelemetryTime) {
-                    nextTelemetryTime = now + 0.12;
-                    telemetry.addData("阶段", stageStatus);
-                    telemetry.addData("耗时 / 超时段数", "%.2f s / %d", now - matchStartTime, timedOutLegs);
-                    telemetry.addData("定位", "右 %.1f / 前 %.1f in | %+.1f° | %s",
-                            localizer.getRightIn(), localizer.getForwardIn(),
-                            Math.toDegrees(localizer.getHeadingRad()), localizer.getFusionSummary());
-                    telemetry.addData("Auto->TeleOp接续", AutoTeleOpHandoff.summary());
-                    telemetry.update();
-                }
-                sleep(20);
-            }
+            recordAutoPose();
         } catch (RuntimeException fatalGuard) {
-            stageStatus = "异常保护停止：" + fatalGuard.getMessage();
+            fatalError = fatalGuard.getClass().getSimpleName() + ": " + fatalGuard.getMessage();
+            stageStatus = "异常保护停止：" + fatalError;
             RobotLog.ee(TAG, "ExperimentalPedroAuto caught exception safely: %s", fatalGuard.toString());
         } finally {
             ControlLoop.safeStop("follower", new Runnable() {
@@ -203,10 +205,51 @@ public final class ExperimentalPedroAuto extends LinearOpMode {
             ControlLoop.safeStop("shooter", new Runnable() {
                 @Override public void run() { if (shooter != null) shooter.stopAll(); }
             });
-            publishHandoffNow();
+            if (autoStarted) {
+                try {
+                    if (localizer != null) localizer.update();
+                } catch (RuntimeException ignored) {
+                    // Preserve last known localizer state for handoff.
+                }
+                recordAutoPose();
+            }
             ControlLoop.safeStop("controlLoop", new Runnable() {
                 @Override public void run() { if (controlLoop != null) controlLoop.close(); }
             });
+        }
+
+        while (autoStarted && !isStopRequested()) {
+            try {
+                if (localizer != null) {
+                    localizer.update();
+                    recordAutoPose();
+                }
+            } catch (RuntimeException ignored) {
+                // Keep showing status while waiting for TeleOp transition.
+            }
+            double now = Maths.time();
+            if (now >= nextTelemetryTime) {
+                nextTelemetryTime = now + 0.12;
+                if (fatalError != null) {
+                    telemetry.addLine("=== 787C 实验自动 异常保护停机 ===");
+                    telemetry.addData("异常详情", fatalError);
+                } else {
+                    telemetry.addData("阶段", stageStatus);
+                    telemetry.addData("耗时 / 超时段数", "%.2f s / %d", now - matchStartTime, timedOutLegs);
+                }
+                if (localizer != null) {
+                    telemetry.addData("定位", "右 %.1f / 前 %.1f in | %+.1f° | %s",
+                            localizer.getRightIn(), localizer.getForwardIn(),
+                            Math.toDegrees(localizer.getHeadingRad()), localizer.getFusionSummary());
+                }
+                telemetry.addData("固定发射 / 预选", "%.0f RPM 小%.2f 大%.2f | %s",
+                        RobotConfig.AUTO_FIXED_RPM, RobotConfig.AUTO_FIXED_SMALL_PITCH,
+                        RobotConfig.AUTO_FIXED_BIG_PITCH, BioBuzzV2TeleOp.OPMODE_NAME);
+                telemetry.addData("Auto->TeleOp接续", RobotStateStorage.hasAutoPose()
+                        ? AutoTeleOpHandoff.summary() : "接续数据不完整");
+                telemetry.update();
+            }
+            sleep(50);
         }
     }
 
@@ -224,23 +267,24 @@ public final class ExperimentalPedroAuto extends LinearOpMode {
         final Leg leg7 = route.legs.get(6);
         final Leg leg8 = route.legs.get(7);
 
-        // 0. Before Path 1: spin up flywheel, wait until RPM ready, feed for 1.0 s along PP heading -> then start Path 1
+        // 0. Before Path 1: spin up flywheel, wait until RPM ready, feed for 1.5 s at 0.8 power along PP heading -> then start Path 1
         shooter.setShovelHigh(true);
         if (!runHoldShootUntilFed(RobotConfig.AUTO_PRE_PATH1_SHOOT_SEC, RobotConfig.AUTO_PRE_PATH1_SPINUP_MAX_SEC,
-                "路径1前等达速发射", true)) return;
+                RobotConfig.AUTO_FIRST_SHOT_INTAKE_POWER, RobotConfig.AUTO_FIRST_SHOT_TRANSFER_POWER,
+                "路径1前等达速发射(0.8供弹)", true)) return;
 
-        // 1. Path 1: start intake & transfer at Path 1 start; keep running into 0.5s 0.8-power forward dash
+        // 1. Path 1: start intake & transfer at Path 1 start; keep running into 0.6s 0.6-power forward dash
         shooter.setGatesOpen(false);
         shooter.setIntakeTransfer(RobotConfig.INTAKE_POWER, RobotConfig.TRANSFER_POWER);
         Path p1 = leg1.fromMeasuredPose(follower.pose());
         if (p1 != null) {
             FollowStatus r1 = followPath(p1, leg1.endPose, LEG_TIMEOUT_SEC[0], "1/8 Path 1(吸取)",
-                    false, null, 1, null);
+                    false, null, 1, null, 0.5);
             if (r1 == FollowStatus.STOPPED) return;
         }
         boolean dash1Ok = runOpenLoopForwardDash(
                 RobotConfig.AUTO_PATH1_DASH_SEC, RobotConfig.AUTO_PATH1_DASH_POWER,
-                "1/8 结束开环前冲(0.5s@0.8)", true);
+                "1/8 结束开环前冲(0.6s@0.6)", true);
         shooter.setIntakeTransfer(0.0, 0.0);
         if (!dash1Ok) return;
 
@@ -248,63 +292,71 @@ public final class ExperimentalPedroAuto extends LinearOpMode {
         Path chain23 = PedroRouteLoader.chainContinuous(follower.pose(), leg2, leg3);
         int chain23Segments = (chain23 instanceof CompoundPath) ? ((CompoundPath) chain23).segments().size() : 1;
         FollowStatus r23 = followPath(chain23, leg3.endPose, CHAIN_2_3_TIMEOUT_SEC, "2-3/8 连贯路径(预加速)",
-                true, leg3.endPose, chain23Segments, null);
+                true, leg3.endPose, chain23Segments, null, 0.5);
         if (r23 == FollowStatus.STOPPED) return;
 
         // Path 3 end: 1 s wait shooting along PP heading
         double wait3Sec = resolveShootWaitSeconds(leg3);
         if (!runHoldShoot(wait3Sec, "路径3末PP航向射击(1s)", true)) return;
 
-        // 4. Path 4: lower shovel at start; at end enter intake mode -> 1 s open-loop 0.8 dash -> 0.5 s intake tail
-        shooter.setShovelHigh(false);
+        // 4. Path 4: lower shovel at 1/4 progress; at end enter intake mode -> 0.6 s open-loop 0.8 dash -> 0.5 s intake tail
+        final boolean[] leg4ShovelDone = {false};
         shooter.setGatesOpen(false);
         shooter.setIntakeTransfer(0.0, 0.0);
         Path p4 = leg4.fromMeasuredPose(follower.pose());
         if (p4 != null) {
-            FollowStatus r4 = followPath(p4, leg4.endPose, LEG_TIMEOUT_SEC[3], "4/8 Path 4(降铲)",
-                    false, null, 1, null);
+            FollowStatus r4 = followPath(p4, leg4.endPose, LEG_TIMEOUT_SEC[3], "4/8 Path 4(1/4降铲)",
+                    false, null, 1, new ProgressCallback() {
+                        @Override public void onProgressReached() {
+                            if (!leg4ShovelDone[0]) {
+                                leg4ShovelDone[0] = true;
+                                shooter.setShovelHigh(false);
+                            }
+                        }
+                    }, RobotConfig.AUTO_PATH4_SHOVEL_FRACTION);
             if (r4 == FollowStatus.STOPPED) return;
         }
+        if (!leg4ShovelDone[0]) shooter.setShovelHigh(false);
         if (!runFlowerIntakeDashAndTail("4/8 末端")) return;
 
-        // 5. Path 5: raise shovel at halfway (t >= 0.5), pre-spin flywheel; at end 1 s wait shooting along PP heading
-        final boolean[] leg5MidDone = {false};
+        // 5. Path 5: raise shovel at 1/4 progress, pre-spin flywheel; at end 1 s wait shooting along PP heading
+        final boolean[] leg5ShovelDone = {false};
         Path p5 = leg5.fromMeasuredPose(follower.pose());
         if (p5 != null) {
-            FollowStatus r5 = followPath(p5, leg5.endPose, LEG_TIMEOUT_SEC[4], "5/8 Path 5(半程抬铲)",
-                    true, leg5.endPose, 1, new MidpointCallback() {
-                        @Override public void onMidpoint() {
-                            if (!leg5MidDone[0]) {
-                                leg5MidDone[0] = true;
+            FollowStatus r5 = followPath(p5, leg5.endPose, LEG_TIMEOUT_SEC[4], "5/8 Path 5(1/4抬铲)",
+                    true, leg5.endPose, 1, new ProgressCallback() {
+                        @Override public void onProgressReached() {
+                            if (!leg5ShovelDone[0]) {
+                                leg5ShovelDone[0] = true;
                                 shooter.setShovelHigh(true);
                             }
                         }
-                    });
+                    }, RobotConfig.AUTO_PATH5_SHOVEL_FRACTION);
             if (r5 == FollowStatus.STOPPED) return;
         }
-        if (!leg5MidDone[0]) shooter.setShovelHigh(true);
+        if (!leg5ShovelDone[0]) shooter.setShovelHigh(true);
 
         double wait5Sec = resolveShootWaitSeconds(leg5);
         if (!runHoldShoot(wait5Sec, "路径5末PP航向射击(1s)", true)) return;
 
-        // 6. Path 6: lower shovel at halfway; at end enter intake mode -> 1 s open-loop 0.8 dash -> 0.5 s intake tail
-        final boolean[] leg6MidDone = {false};
+        // 6. Path 6: lower shovel at halfway; at end enter intake mode -> 0.6 s open-loop 0.8 dash -> 0.5 s intake tail
+        final boolean[] leg6ShovelDone = {false};
         shooter.setGatesOpen(false);
         shooter.setIntakeTransfer(0.0, 0.0);
         Path p6 = leg6.fromMeasuredPose(follower.pose());
         if (p6 != null) {
             FollowStatus r6 = followPath(p6, leg6.endPose, LEG_TIMEOUT_SEC[5], "6/8 Path 6(半程降铲)",
-                    false, null, 1, new MidpointCallback() {
-                        @Override public void onMidpoint() {
-                            if (!leg6MidDone[0]) {
-                                leg6MidDone[0] = true;
+                    false, null, 1, new ProgressCallback() {
+                        @Override public void onProgressReached() {
+                            if (!leg6ShovelDone[0]) {
+                                leg6ShovelDone[0] = true;
                                 shooter.setShovelHigh(false);
                             }
                         }
-                    });
+                    }, RobotConfig.AUTO_PATH6_SHOVEL_FRACTION);
             if (r6 == FollowStatus.STOPPED) return;
         }
-        if (!leg6MidDone[0]) shooter.setShovelHigh(false);
+        if (!leg6ShovelDone[0]) shooter.setShovelHigh(false);
         if (!runFlowerIntakeDashAndTail("6/8 末端")) return;
 
         // 7. Path 7: raise shovel at start, pre-spin flywheel; at end 1 s wait shooting along PP heading
@@ -312,7 +364,7 @@ public final class ExperimentalPedroAuto extends LinearOpMode {
         Path p7 = leg7.fromMeasuredPose(follower.pose());
         if (p7 != null) {
             FollowStatus r7 = followPath(p7, leg7.endPose, LEG_TIMEOUT_SEC[6], "7/8 Path 7(抬铲返射)",
-                    true, leg7.endPose, 1, null);
+                    true, leg7.endPose, 1, null, 0.5);
             if (r7 == FollowStatus.STOPPED) return;
         }
 
@@ -327,11 +379,11 @@ public final class ExperimentalPedroAuto extends LinearOpMode {
         Path p8 = leg8.fromMeasuredPose(follower.pose());
         if (p8 != null) {
             FollowStatus r8 = followPath(p8, leg8.endPose, LEG_TIMEOUT_SEC[7], "8/8 Path 8(正常收尾)",
-                    false, null, 1, null);
+                    false, null, 1, null, 0.5);
             if (r8 == FollowStatus.STOPPED) return;
         }
 
-        publishHandoffNow();
+        recordAutoPose();
         stageStatus = timedOutLegs == 0
                 ? "实验路线 8 段全部完成"
                 : String.format(Locale.US, "实验路线结束（超时接续 %d 段）", timedOutLegs);
@@ -350,12 +402,13 @@ public final class ExperimentalPedroAuto extends LinearOpMode {
 
     private FollowStatus followPath(Path path, Pose finalTarget, double timeoutSec, String label,
                                     boolean preSpinFlywheel, Pose preSpinTargetPedroPose,
-                                    int segmentCount, MidpointCallback midpointCallback) {
+                                    int segmentCount, ProgressCallback progressCallback, double triggerFraction) {
         stageStatus = label;
         double legStart = Maths.time();
         double stalledSince = Double.NaN;
         double invalidSince = Double.NaN;
-        boolean midpointFired = false;
+        boolean progressFired = false;
+        double remFractionLimit = 1.0 - Maths.clip(triggerFraction, 0.0, 1.0);
         int lastSegmentIdx = Math.max(0, segmentCount - 1);
 
         try {
@@ -375,7 +428,7 @@ public final class ExperimentalPedroAuto extends LinearOpMode {
                 }
 
                 follower.update();
-                publishHandoffThrottled(now);
+                recordAutoPose();
 
                 if (!pedroLocalizer.isPositionFresh()) {
                     pedroDrive.stop(true);
@@ -398,25 +451,30 @@ public final class ExperimentalPedroAuto extends LinearOpMode {
                 }
 
                 int curIdx = follower.pathIndex();
-                Path active = follower.currentPath();
-                double rem = active != null ? active.curve.remainingDistance(follower.parametricCompletion()) : 0.0;
-                double len = active != null ? active.curve.length() : 0.0;
+                // PedroPathing 3.0.2 currentCurve() throws NPE once Mode.HOLD sets currentSegment() to null; query currentSegment() safely.
+                PathSegment activeSeg = follower.currentSegment();
+                Curve activeCurve = activeSeg != null ? activeSeg.curve : null;
+                double tParam = Maths.clip(follower.parametricCompletion(), 0.0, 1.0);
+                double rem = activeCurve != null ? activeCurve.remainingDistance(tParam) : 0.0;
+                double len = activeCurve != null ? activeCurve.length() : 0.0;
 
-                if (!midpointFired && midpointCallback != null) {
-                    boolean midReached = follower.holding()
+                if (!progressFired && progressCallback != null) {
+                    boolean thresholdReached = follower.holding()
                             || (curIdx > lastSegmentIdx)
-                            || (curIdx == lastSegmentIdx && active != null && len > 1e-3 && rem <= 0.5 * len);
-                    if (midReached) {
-                        midpointFired = true;
-                        midpointCallback.onMidpoint();
+                            || (curIdx == lastSegmentIdx && activeCurve != null && len > 1e-3 && rem <= remFractionLimit * len);
+                    if (thresholdReached) {
+                        progressFired = true;
+                        progressCallback.onProgressReached();
                     }
                 }
 
                 Pose curPose = follower.pose();
+                Velocity curVel = follower.velocity();
+                if (curPose == null || curVel == null) continue;
                 double dist = curPose.distance(finalTarget);
                 double headErr = Math.abs(Maths.wrap(finalTarget.heading() - curPose.heading()));
-                double speed = follower.velocity().toVector2D().magnitude();
-                double yawDegS = Math.toDegrees(Math.abs(follower.velocity().omega));
+                double speed = curVel.toVector2D().magnitude();
+                double yawDegS = Math.toDegrees(Math.abs(curVel.omega));
 
                 boolean onLastSegment = follower.holding() || curIdx >= lastSegmentIdx;
                 boolean nearEnd = follower.holding() || (onLastSegment && rem <= RobotConfig.AUTO_POS_TOL_IN);
@@ -441,9 +499,10 @@ public final class ExperimentalPedroAuto extends LinearOpMode {
 
                 if (now >= nextTelemetryTime) {
                     nextTelemetryTime = now + 0.12;
-                    telemetry.addData("当前路径", "%s (段 %d/%d)", label, Math.min(curIdx + 1, segmentCount), segmentCount);
-                    telemetry.addData("终点偏差", "%.1f in / %.1f° | 速 %.1f in/s",
-                            dist, Math.toDegrees(headErr), speed);
+                    telemetry.addData("当前路径", "%s (段 %d/%d) %.0fHz",
+                            label, Math.min(curIdx + 1, segmentCount), segmentCount, 1.0 / dt);
+                    telemetry.addData("终点偏差", "%.1f in / %.1f° | 速 %.1f in/s | 轮 %.2f",
+                            dist, Math.toDegrees(headErr), speed, drive.getLastPeakWheelPower());
                     telemetry.addData("飞轮 / 铲子", "%.0f RPM | 铲:%s",
                             shooter.getFilteredRpm(), shooter.isShovelHigh() ? "升" : "降");
                     telemetry.addData("Auto时间", "%.2f / %.1f s", now - matchStartTime, RobotConfig.AUTO_TIME_LIMIT_SEC);
@@ -454,7 +513,7 @@ public final class ExperimentalPedroAuto extends LinearOpMode {
         } finally {
             follower.stop();
             pedroDrive.stop(true);
-            publishHandoffNow();
+            recordAutoPose();
         }
     }
 
@@ -480,18 +539,18 @@ public final class ExperimentalPedroAuto extends LinearOpMode {
                 pedroLocalizer.update();
                 drive.stop();
                 boolean firing = autoShooter.updateHoldShoot(dt, true);
-                publishHandoffThrottled(now);
+                recordAutoPose();
 
                 if (now >= nextTelemetryTime) {
                     nextTelemetryTime = now + 0.10;
-                    ShotSolution sol = autoShooter.getLastSolution();
                     telemetry.addData("PP航向射击", "%s (剩余 %.2f s)", label, Math.max(0.0, until - now));
                     telemetry.addData("状态 / 供弹", "%s | %s (已供 %.2f s)",
-                            autoShooter.getStatusText(), firing ? "开闸送料" : "等待达速", autoShooter.getFedSeconds());
-                    if (sol != null) {
-                        telemetry.addData("目标RPM / 实测", "%.0f / %.0f RPM",
-                                sol.targetRpm, shooter.getFilteredRpm());
-                    }
+                            autoShooter.getStatusText(),
+                            firing ? "开闸送料" : (autoShooter.isPreOpenReversing() ? "开闸前反转0.1s" : "等待达速"),
+                            autoShooter.getFedSeconds());
+                    telemetry.addData("目标 / 实测", "%.0f / %.0f RPM | 小%.2f 大%.2f",
+                            RobotConfig.AUTO_FIXED_RPM, shooter.getFilteredRpm(),
+                            shooter.getCurrentSmallPitch(), shooter.getCurrentBigPitch());
                     telemetry.update();
                 }
             }
@@ -499,15 +558,16 @@ public final class ExperimentalPedroAuto extends LinearOpMode {
         } finally {
             autoShooter.releaseShoot(stopFlywheelAfter);
             drive.stop();
-            publishHandoffNow();
+            recordAutoPose();
         }
     }
 
     /**
-     * Cold-start shoot before Path 1: waits for flywheel RPM to reach target, then accumulates
-     * requiredFeedSec of active gate-open feeding along PP's starting heading (capped by maxTotalSec).
+     * Cold-start shoot before Path 1: waits for flywheel RPM to reach target, reverses transfer for
+     * AUTO_PRE_OPEN_REVERSE_SEC (0.10 s), then accumulates requiredFeedSec of gate-open feeding.
      */
     private boolean runHoldShootUntilFed(double requiredFeedSec, double maxTotalSec,
+                                         double feedIntakePower, double feedTransferPower,
                                          String label, boolean stopFlywheelAfter) {
         stageStatus = label;
         autoShooter.resetSession();
@@ -523,21 +583,20 @@ public final class ExperimentalPedroAuto extends LinearOpMode {
                 battery.update(now);
                 pedroLocalizer.update();
                 drive.stop();
-                boolean firing = autoShooter.updateHoldShoot(dt, true);
-                publishHandoffThrottled(now);
+                boolean firing = autoShooter.updateHoldShoot(dt, true, feedIntakePower, feedTransferPower);
+                recordAutoPose();
 
                 if (now >= nextTelemetryTime) {
                     nextTelemetryTime = now + 0.10;
-                    ShotSolution sol = autoShooter.getLastSolution();
                     telemetry.addData("开局等达速射", "%s | 耗时 %.2f/%.1fs | 供弹 %.2f/%.1fs",
                             label, now - started, maxTotalSec, autoShooter.getFedSeconds(), requiredFeedSec);
                     telemetry.addData("状态", "%s | %s",
-                            autoShooter.getStatusText(), firing ? "★发射中★" : "预热中");
-                    if (sol != null) {
-                        telemetry.addData("飞轮 RPM", "%.0f / %.0f RPM (%s)",
-                                shooter.getFilteredRpm(), sol.targetRpm,
-                                shooter.isRpmReadyLatched() ? "达速" : "加速中");
-                    }
+                            autoShooter.getStatusText(),
+                            firing ? "★发射中★" : (autoShooter.isPreOpenReversing() ? "开闸前反转0.1s" : "预热中"));
+                    telemetry.addData("飞轮 / 俯仰", "%.0f / %.0f RPM (%s) | 小%.2f 大%.2f",
+                            shooter.getFilteredRpm(), RobotConfig.AUTO_FIXED_RPM,
+                            shooter.isRpmReadyLatched() ? "达速" : "加速中",
+                            shooter.getCurrentSmallPitch(), shooter.getCurrentBigPitch());
                     telemetry.update();
                 }
             }
@@ -545,7 +604,7 @@ public final class ExperimentalPedroAuto extends LinearOpMode {
         } finally {
             autoShooter.releaseShoot(stopFlywheelAfter);
             drive.stop();
-            publishHandoffNow();
+            recordAutoPose();
         }
     }
 
@@ -562,12 +621,13 @@ public final class ExperimentalPedroAuto extends LinearOpMode {
                 lastLoopTime = now;
                 battery.update(now);
                 pedroLocalizer.update();
-                drive.driveRobot(safePower, 0.0, 0.0, 1.0, RobotConfig.ENABLE_OPEN_LOOP_DASH_VOLTAGE_COMP);
+                drive.driveRobot(safePower, 0.0, 0.0, 1.0,
+                        RobotConfig.ENABLE_OPEN_LOOP_DASH_VOLTAGE_COMP, RobotConfig.PEDRO_DOWNSCALE_ABOVE_12V);
                 if (keepIntakeTransfer) {
                     shooter.setGatesOpen(false);
                     shooter.setIntakeTransfer(RobotConfig.INTAKE_POWER, RobotConfig.TRANSFER_POWER);
                 }
-                publishHandoffThrottled(now);
+                recordAutoPose();
 
                 if (now >= nextTelemetryTime) {
                     nextTelemetryTime = now + 0.10;
@@ -581,17 +641,17 @@ public final class ExperimentalPedroAuto extends LinearOpMode {
             return canContinue();
         } finally {
             drive.stop();
-            publishHandoffNow();
+            recordAutoPose();
         }
     }
 
-    /** Path 4 & Path 6 end sequence: enter intake mode -> 1.0s open-loop 0.8 dash -> 0.5s intake tail -> stop intake. */
+    /** Path 4 & Path 6 end sequence: enter intake mode -> 0.6s open-loop 0.8 dash -> 0.5s intake tail -> stop intake. */
     private boolean runFlowerIntakeDashAndTail(String labelPrefix) {
         shooter.setGatesOpen(false);
         shooter.setIntakeTransfer(RobotConfig.INTAKE_POWER, RobotConfig.TRANSFER_POWER);
         boolean dashOk = runOpenLoopForwardDash(
                 RobotConfig.AUTO_FLOWER_DASH_SEC, RobotConfig.AUTO_FLOWER_DASH_POWER,
-                labelPrefix + "吸球开环冲刺(1s@0.8)", true);
+                labelPrefix + "吸球开环冲刺(0.6s@0.8)", true);
         if (!dashOk) {
             shooter.setIntakeTransfer(0.0, 0.0);
             return false;
@@ -612,7 +672,7 @@ public final class ExperimentalPedroAuto extends LinearOpMode {
             lastLoopTime = now;
             battery.update(now);
             pedroLocalizer.update();
-            publishHandoffThrottled(now);
+            recordAutoPose();
             if (now >= nextTelemetryTime) {
                 nextTelemetryTime = now + 0.10;
                 telemetry.addData("收尾吸球", "%s 剩余 %.2f s", label, Math.max(0.0, until - now));
@@ -622,14 +682,14 @@ public final class ExperimentalPedroAuto extends LinearOpMode {
         return canContinue();
     }
 
-    private void publishHandoffThrottled(double now) {
-        if (now >= nextHandoffPublishTime) {
-            nextHandoffPublishTime = now + 0.25;
-            publishHandoffNow();
+    /** Zero-I/O in-memory pose handoff update cloned from hangzhou1 BioBuzzPedroAuto. */
+    private void recordAutoPose() {
+        if (localizer != null && localizer.hasPositionAnchor()) {
+            RobotStateStorage.recordAutoPose(
+                    localizer.getForwardIn(),
+                    localizer.getLeftIn(),
+                    localizer.getHeadingRad());
+            AutoTeleOpHandoff.publishFromLocalizer(localizer, Alliance.RED, "ExperimentalPedroAuto", null);
         }
-    }
-
-    private void publishHandoffNow() {
-        AutoTeleOpHandoff.publishFromLocalizer(localizer, Alliance.RED, "ExperimentalPedroAuto", store);
     }
 }

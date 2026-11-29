@@ -16,9 +16,11 @@ import org.firstinspires.ftc.teamcode.v2.core.Maths;
  */
 public final class DriveSubsystem {
     private static final String TAG = "BioBuzzV2Drive";
+    private static final double WRITE_CACHE_THRESHOLD = 0.008;
     private final DcMotorEx[] motors = new DcMotorEx[4];
     private final BatteryVoltage battery;
     private final double[] lastWheelPowers = new double[4];
+    private final double[] lastWrittenPowers = {Double.NaN, Double.NaN, Double.NaN, Double.NaN};
     private DcMotor.ZeroPowerBehavior zeroPowerBehavior = DcMotor.ZeroPowerBehavior.BRAKE;
     private int configuredCount = 0;
 
@@ -69,6 +71,12 @@ public final class DriveSubsystem {
         return lastWheelPowers.clone();
     }
 
+    public double getLastPeakWheelPower() {
+        return Math.max(
+                Math.max(Math.abs(lastWheelPowers[0]), Math.abs(lastWheelPowers[1])),
+                Math.max(Math.abs(lastWheelPowers[2]), Math.abs(lastWheelPowers[3])));
+    }
+
     public void driveField(double fwd, double left, double turnCcw, double headingRad,
                            double maxPower, boolean voltageComp) {
         driveFieldWithPivot(fwd, left, turnCcw, headingRad, 0.0, 0.0, maxPower, voltageComp);
@@ -93,23 +101,45 @@ public final class DriveSubsystem {
     }
 
     public void driveRobot(double fwd, double left, double turnCcw, double maxPower, boolean voltageComp) {
-        driveRobotWithPivot(fwd, left, turnCcw, 0.0, 0.0, maxPower, voltageComp);
+        driveRobot(fwd, left, turnCcw, maxPower, voltageComp, true);
+    }
+
+    public void driveRobot(double fwd, double left, double turnCcw,
+                           double maxPower, boolean voltageComp, boolean allowDownscaleAbove12V) {
+        driveRobotWithPivot(fwd, left, turnCcw, 0.0, 0.0, maxPower, voltageComp, allowDownscaleAbove12V);
     }
 
     public void driveRobotWithPivot(double fwd, double left, double turnCcw,
                                     double pivotFwdIn, double pivotLeftIn,
                                     double maxPower, boolean voltageComp) {
+        driveRobotWithPivot(fwd, left, turnCcw, pivotFwdIn, pivotLeftIn, maxPower, voltageComp, true);
+    }
+
+    public void driveRobotWithPivot(double fwd, double left, double turnCcw,
+                                    double pivotFwdIn, double pivotLeftIn,
+                                    double maxPower, boolean voltageComp, boolean allowDownscaleAbove12V) {
+        double voltScale = !voltageComp
+                ? 1.0
+                : (allowDownscaleAbove12V ? battery.scaleFactor() : battery.boostOnlyScaleFactor());
         double[] wheels = computeWheelPowers(
-                fwd, left, turnCcw, pivotFwdIn, pivotLeftIn,
-                maxPower, voltageComp ? battery.scaleFactor() : 1.0);
+                fwd, left, turnCcw, pivotFwdIn, pivotLeftIn, maxPower, voltScale);
         for (int i = 0; i < 4; i++) {
-            lastWheelPowers[i] = wheels[i];
+            double desired = wheels[i];
+            lastWheelPowers[i] = desired;
             DcMotorEx motor = motors[i];
             if (motor != null) {
-                try {
-                    motor.setPower(wheels[i]);
-                } catch (RuntimeException failure) {
-                    RobotLog.ww(TAG, "setPower(%s) failed: %s", RobotConfig.DRIVE_NAMES[i], failure.toString());
+                double prev = lastWrittenPowers[i];
+                boolean changed = !Double.isFinite(prev)
+                        || Math.abs(desired - prev) >= WRITE_CACHE_THRESHOLD
+                        || Math.signum(desired) != Math.signum(prev)
+                        || desired == 0.0;
+                if (changed) {
+                    try {
+                        motor.setPower(desired);
+                        lastWrittenPowers[i] = desired;
+                    } catch (RuntimeException failure) {
+                        RobotLog.ww(TAG, "setPower(%s) failed: %s", RobotConfig.DRIVE_NAMES[i], failure.toString());
+                    }
                 }
             }
         }
@@ -160,6 +190,7 @@ public final class DriveSubsystem {
     public void stop() {
         for (int i = 0; i < 4; i++) {
             lastWheelPowers[i] = 0.0;
+            lastWrittenPowers[i] = 0.0;
             final DcMotorEx motor = motors[i];
             if (motor != null) {
                 ControlLoop.safeStop(RobotConfig.DRIVE_NAMES[i], new Runnable() {

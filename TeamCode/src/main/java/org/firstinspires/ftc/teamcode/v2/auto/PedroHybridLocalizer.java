@@ -5,16 +5,17 @@ import com.pedropathing.localization.MotionState;
 import com.pedropathing.math.Pose;
 import com.pedropathing.math.Velocity;
 
+import org.firstinspires.ftc.teamcode.v2.config.RobotConfig;
 import org.firstinspires.ftc.teamcode.v2.core.Maths;
 import org.firstinspires.ftc.teamcode.v2.localization.HybridLocalizer;
 
 /**
  * PedroPathing 3.0.2 Localizer adapter backed by V2 HybridLocalizer (Pinpoint + Control Hub IMU).
  *
- * Rigid coordinate mapping between V2 back-left frame and PedroPathing Visualizer frame (+X right, +Y up):
- *   pp_x       = -v2_leftIn (= v2_rightIn)
- *   pp_y       =  v2_forwardIn
- *   pp_heading =  wrap(v2_headingRad + PI / 2)
+ * Exact hangzhou1 field-frame rigid mapping (facing from Red Driver toward Blue Driver = +X = +forwardIn):
+ *   pp_x       =  v2_forwardIn
+ *   pp_y       =  RobotConfig.FIELD_IN + v2_leftIn (= RobotConfig.FIELD_IN - v2_rightIn)
+ *   pp_heading =  wrap(v2_headingRad)  (0 deg = +pp_x = Red Driver looking toward Blue Driver)
  */
 public final class PedroHybridLocalizer implements Localizer {
     private final HybridLocalizer localizer;
@@ -29,22 +30,24 @@ public final class PedroHybridLocalizer implements Localizer {
         if (!Maths.finite(forwardIn, leftIn, headingRad)) {
             return Pose.zero();
         }
-        return new Pose(-leftIn, forwardIn, Maths.wrap(headingRad + Math.PI / 2.0));
+        return new Pose(forwardIn, RobotConfig.FIELD_IN + leftIn, Maths.wrap(headingRad));
     }
 
     public static Velocity v2ToPedroVelocity(double forwardVelIps, double leftVelIps, double yawRateRadPerSec) {
         if (!Maths.finite(forwardVelIps, leftVelIps, yawRateRadPerSec)) {
             return Velocity.zero();
         }
-        return new Velocity(-leftVelIps, forwardVelIps, yawRateRadPerSec);
+        return new Velocity(forwardVelIps, leftVelIps, yawRateRadPerSec);
     }
 
     public static double pedroToV2ForwardIn(Pose pedroPose) {
-        return pedroPose != null && Double.isFinite(pedroPose.y()) ? pedroPose.y() : 0.0;
+        return pedroPose != null && Double.isFinite(pedroPose.x()) ? pedroPose.x() : 0.0;
     }
 
     public static double pedroToV2RightIn(Pose pedroPose) {
-        return pedroPose != null && Double.isFinite(pedroPose.x()) ? pedroPose.x() : 0.0;
+        return pedroPose != null && Double.isFinite(pedroPose.y())
+                ? (RobotConfig.FIELD_IN - pedroPose.y())
+                : 0.0;
     }
 
     public static double pedroToV2LeftIn(Pose pedroPose) {
@@ -53,7 +56,7 @@ public final class PedroHybridLocalizer implements Localizer {
 
     public static double pedroToV2HeadingRad(Pose pedroPose) {
         return pedroPose != null && Double.isFinite(pedroPose.heading())
-                ? Maths.wrap(pedroPose.heading() - Math.PI / 2.0)
+                ? Maths.wrap(pedroPose.heading())
                 : 0.0;
     }
 

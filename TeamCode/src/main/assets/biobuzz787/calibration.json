@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 2,
+  "schemaVersion": 3,
   "updatedAt": "baseline-config",
   "robotGeometry": {
     "tileIn": 24.0,
@@ -14,7 +14,7 @@
     "mecanumEffectiveRadiusIn": 12.5,
     "mecanumStrafeScale": 1.1728894,
     "pinpointXPodOffsetMm": -84.0,
-    "pinpointYPodOffsetMm": 160.875
+    "pinpointYPodOffsetMm": -160.875
   },
   "voltageCompensation": {
     "nominalVolts": 12.0,

@@ -89,6 +89,14 @@ public final class BatteryVoltage {
         return NOMINAL_VOLTS / Math.max(MIN_SAFE_VOLTS, volts);
     }
 
+    /**
+     * Boost-only voltage scale (max(1.0, 12.0 / V_bat)): boosts power when battery sags below 12 V,
+     * without artificially throttling full-throttle 1.0 acceleration when battery is freshly charged (> 12 V).
+     */
+    public double boostOnlyScaleFactor() {
+        return Math.max(1.0, scaleFactor());
+    }
+
     /** Converts a 12 V-normalized command into actual duty cycle [-limit, limit]. */
     public double dutyFromNominal(double nominalCommand, double limit) {
         if (!Double.isFinite(nominalCommand) || !Double.isFinite(limit)) return 0.0;

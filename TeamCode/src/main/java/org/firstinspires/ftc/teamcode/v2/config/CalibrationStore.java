@@ -38,7 +38,7 @@ public final class CalibrationStore {
     public static final String SHOT_RECORDS_FILE = "shot_records.json";
     public static final String HANDOFF_FILE = "handoff_state.json";
     private static final String ASSET_PREFIX = "biobuzz787/";
-    private static final int SCHEMA_VERSION = 2;
+    private static final int SCHEMA_VERSION = 3;
     private static final Object LOCK = new Object();
 
     private final File directory;
@@ -162,7 +162,11 @@ public final class CalibrationStore {
         synchronized (LOCK) {
             JSONObject local = readLocalJson(MASTER_FILE);
             if (isValidRoot(local)) {
+                int prevVersion = local.optInt("schemaVersion", 1);
                 root = ensureSchemaFields(local);
+                if (prevVersion < SCHEMA_VERSION && directory != null) {
+                    writeJson(MASTER_FILE, root);
+                }
             } else {
                 JSONObject bundled = readBundledAssetJson(MASTER_FILE);
                 if (isValidRoot(bundled)) {
@@ -694,11 +698,19 @@ public final class CalibrationStore {
         return doc != null && doc.optInt("schemaVersion", 0) >= 1;
     }
 
-    private static JSONObject ensureSchemaFields(JSONObject doc) {
+    public static JSONObject ensureSchemaFields(JSONObject doc) {
         try {
+            int prevVersion = doc.optInt("schemaVersion", 1);
             JSONObject def = buildDefaultRoot();
             doc.put("schemaVersion", SCHEMA_VERSION);
-            if (!doc.has("robotGeometry")) doc.put("robotGeometry", def.getJSONObject("robotGeometry"));
+            if (!doc.has("robotGeometry")) {
+                doc.put("robotGeometry", def.getJSONObject("robotGeometry"));
+            } else if (prevVersion < 3) {
+                JSONObject geom = doc.optJSONObject("robotGeometry");
+                if (geom != null && Math.abs(geom.optDouble("pinpointYPodOffsetMm", 0.0) - 160.875) < 1.0) {
+                    geom.put("pinpointYPodOffsetMm", -160.875);
+                }
+            }
             if (!doc.has("voltageCompensation")) doc.put("voltageCompensation", def.getJSONObject("voltageCompensation"));
             if (!doc.has("goals")) doc.put("goals", def.getJSONObject("goals"));
             if (!doc.has("chassisAimPid")) doc.put("chassisAimPid", def.getJSONObject("chassisAimPid"));

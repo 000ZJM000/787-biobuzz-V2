@@ -40,8 +40,9 @@ public final class PedroDriveAdapter implements Drivetrain {
                 powers.forward(),
                 powers.strafe(),
                 powers.turn(),
-                1.0,
-                RobotConfig.ENABLE_PEDRO_VOLTAGE_COMP);
+                Maths.clip(RobotConfig.PEDRO_MAX_POWER, 0.1, 1.0),
+                RobotConfig.ENABLE_PEDRO_VOLTAGE_COMP,
+                RobotConfig.PEDRO_DOWNSCALE_ABOVE_12V);
     }
 
     @Override

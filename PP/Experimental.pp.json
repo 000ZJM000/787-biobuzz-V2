@@ -1,6 +1,6 @@
 {
   "version": "2.0.0",
-  "timestamp": "2026-11-28T17:43:55.028Z",
+  "timestamp": "2026-11-28T21:59:14.311Z",
   "startPoint": {
     "x": 57.5088553313393,
     "y": 9.546833854704989,
@@ -14,18 +14,22 @@
       "name": "",
       "locked": false,
       "waitBeforeMs": 0,
-      "waitAfterMs": 500,
+      "waitAfterMs": 700,
       "waitBeforeName": "",
       "waitAfterName": "",
       "kind": "atomic",
       "endPoint": {
-        "x": 8.053561155239857,
+        "x": 7.675218909250552,
         "y": 11.564674561433346
       },
       "controlPoints": [
         {
-          "x": 33.8572905384007,
-          "y": 31.249931270599202
+          "x": 19.858610117662845,
+          "y": 5.01820991273344
+        },
+        {
+          "x": 10.507079449922117,
+          "y": 50.5858270606568
         }
       ],
       "heading": {
@@ -51,16 +55,23 @@
       }
     },
     {
-      "kind": "atomic",
       "id": "line-mx0hikzh-0e2f15",
+      "color": "#59a14f",
+      "name": "",
+      "locked": false,
+      "waitBeforeMs": 0,
+      "waitAfterMs": 0,
+      "waitBeforeName": "",
+      "waitAfterName": "",
+      "kind": "atomic",
       "endPoint": {
         "x": 36.88214592040196,
         "y": 103.85362345372266
       },
       "controlPoints": [
         {
-          "x": 27.023870447939643,
-          "y": 25.426361539253364
+          "x": 25.258277148685906,
+          "y": 1.843012811134633
         }
       ],
       "heading": {
@@ -83,13 +94,7 @@
             }
           ]
         }
-      },
-      "color": "#59a14f",
-      "locked": false,
-      "waitBeforeMs": 0,
-      "waitAfterMs": 0,
-      "waitBeforeName": "",
-      "waitAfterName": ""
+      }
     },
     {
       "id": "line-mwkbe69d-3ouw8d",
@@ -97,13 +102,13 @@
       "name": "",
       "locked": false,
       "waitBeforeMs": 0,
-      "waitAfterMs": 1000,
+      "waitAfterMs": 1500,
       "waitBeforeName": "",
       "waitAfterName": "",
       "kind": "atomic",
       "endPoint": {
-        "x": 59.237287354924625,
-        "y": 131.58567472809762
+        "x": 57.976131140174886,
+        "y": 129.31562991172862
       },
       "controlPoints": [
         {
@@ -116,7 +121,7 @@
         "reverse": false,
         "degrees": 0,
         "startDeg": 90,
-        "endDeg": 90,
+        "endDeg": 87,
         "piecewiseHeading": {
           "segments": [
             {
@@ -167,8 +172,12 @@
       },
       "controlPoints": [
         {
-          "x": 60.17330294573469,
-          "y": 110.23417758249305
+          "x": 54.245944940598605,
+          "y": 113.89148788473784
+        },
+        {
+          "x": 44.55350904059737,
+          "y": 117.46631427688045
         }
       ],
       "heading": {
@@ -199,18 +208,18 @@
       "name": "",
       "locked": false,
       "waitBeforeMs": 0,
-      "waitAfterMs": 1000,
+      "waitAfterMs": 1500,
       "waitBeforeName": "",
       "waitAfterName": "",
       "kind": "atomic",
       "endPoint": {
-        "x": 59.248993634254475,
-        "y": 131.1738057616407
+        "x": 58.11396689628656,
+        "y": 129.28209453169413
       },
       "controlPoints": [
         {
-          "x": 60.15624452578302,
-          "y": 110.54273218965879
+          "x": 49.05821300748945,
+          "y": 109.78604769768019
         }
       ],
       "heading": {
@@ -218,7 +227,7 @@
         "reverse": false,
         "degrees": 0,
         "startDeg": 90,
-        "endDeg": 90,
+        "endDeg": 87,
         "piecewiseHeading": {
           "segments": [
             {
@@ -265,8 +274,16 @@
       },
       "controlPoints": [
         {
-          "x": 37.509438895501724,
-          "y": 111.36370281477163
+          "x": 15.061128451439956,
+          "y": 101.40068648835692
+        },
+        {
+          "x": 36.68889693274758,
+          "y": 60.638435132000524
+        },
+        {
+          "x": 41.793961270659764,
+          "y": 42.068348719372494
         }
       ],
       "heading": {
@@ -304,22 +321,26 @@
       "name": "",
       "locked": false,
       "waitBeforeMs": 0,
-      "waitAfterMs": 1000,
+      "waitAfterMs": 1400,
       "waitBeforeName": "",
       "waitAfterName": "",
       "kind": "atomic",
       "endPoint": {
-        "x": 59.15359230111475,
-        "y": 131.04847491723595
+        "x": 58.01855401705778,
+        "y": 129.1567665738117
       },
       "controlPoints": [
         {
-          "x": 34.939748832552,
-          "y": 63.67494515012542
+          "x": 37.08370746997315,
+          "y": 41.6049654059639
         },
         {
-          "x": 15.3555667306944,
-          "y": 77.62526973370363
+          "x": 30.7671972357558,
+          "y": 84.52042056718162
+        },
+        {
+          "x": 26.349865031147424,
+          "y": 104.73981534458412
         }
       ],
       "heading": {
@@ -327,7 +348,7 @@
         "reverse": false,
         "degrees": 0,
         "startDeg": -180,
-        "endDeg": 90,
+        "endDeg": 87,
         "piecewiseHeading": {
           "segments": [
             {

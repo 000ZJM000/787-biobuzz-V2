@@ -10,6 +10,7 @@ import com.pedropathing.paths.Path;
 import com.pedropathing.paths.curves.Curve;
 import com.pedropathing.paths.curves.Line;
 import com.pedropathing.paths.curves.bezier.BezierCurve;
+import com.pedropathing.paths.interpolator.Interpolator;
 
 import org.firstinspires.ftc.teamcode.v2.core.Maths;
 import org.json.JSONArray;
@@ -27,12 +28,20 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Loads and parses the compile-time packaged PP/Experimental.pp.json route strictly from APK assets
- * (`assets/pp/Experimental.pp.json`, synced at build time by Gradle `syncExperimentalPpRoute`).
+ * Loads and parses compile-time packaged PP route JSON files strictly from APK assets
+ * (`assets/pp/*.pp.json`, synced at build time by Gradle `syncExperimentalPpRoute`).
  * Normalizes wrapped degrees and supports continuous CompoundPath chaining.
  */
 public final class PedroRouteLoader {
+    public static final String ASSET_ROUTE_DIR = "pp/";
     public static final String ASSET_ROUTE_PATH = "pp/Experimental.pp.json";
+
+    public enum HeadingMode {
+        LINEAR,
+        CONSTANT,
+        TANGENTIAL,
+        REVERSE_TANGENTIAL
+    }
 
     private PedroRouteLoader() {}
 
@@ -41,22 +50,24 @@ public final class PedroRouteLoader {
         public final String name;
         public final long waitBeforeMs, waitAfterMs;
         public final double startHeadingRad, endHeadingRad;
+        public final HeadingMode headingMode;
         public final Pose endPose;
 
         Leg(Path path, String name, long waitBeforeMs, long waitAfterMs,
-            double startHeadingRad, double endHeadingRad) {
+            double startHeadingRad, double endHeadingRad, HeadingMode headingMode) {
             this.path = path;
             this.name = name;
             this.waitBeforeMs = waitBeforeMs;
             this.waitAfterMs = waitAfterMs;
             this.startHeadingRad = Maths.wrap(startHeadingRad);
             this.endHeadingRad = Maths.wrap(endHeadingRad);
+            this.headingMode = headingMode != null ? headingMode : HeadingMode.LINEAR;
             this.endPose = path.endPose();
         }
 
         /**
-         * Rebuilds this leg starting from measuredStart while keeping all intermediate Bezier controls
-         * and endpoint fixed. Returns null if the leg would be degenerate zero-length near endPose.
+         * Rebuilds this leg starting from measuredStart while keeping all intermediate Bezier controls,
+         * endpoint, and heading mode fixed. Returns null if the leg would be degenerate zero-length near endPose.
          */
         public Path fromMeasuredPose(Pose measuredStart) {
             if (measuredStart == null || !Maths.finite(measuredStart.x(), measuredStart.y(), measuredStart.heading())) {
@@ -80,7 +91,18 @@ public final class PedroRouteLoader {
             if (curve.length() < 0.15) {
                 return null;
             }
-            return linearHeading(new AtomicPath(curve), measuredStart.heading(), endHeadingRad);
+            AtomicPath atomic = new AtomicPath(curve);
+            switch (headingMode) {
+                case CONSTANT:
+                    return atomic.constant(endHeadingRad);
+                case TANGENTIAL:
+                    return atomic.tangent();
+                case REVERSE_TANGENTIAL:
+                    return atomic.reverseTangent();
+                case LINEAR:
+                default:
+                    return linearHeading(atomic, measuredStart.heading(), endHeadingRad);
+            }
         }
     }
 
@@ -112,18 +134,31 @@ public final class PedroRouteLoader {
 
     /** Loads Experimental.pp.json exclusively from compile-time synced APK asset (`pp/Experimental.pp.json`). Never throws. */
     public static LoadResult loadExperimental(AssetManager assets) {
+        return loadAsset(assets, "Experimental.pp.json");
+    }
+
+    /** Loads any compile-time synced PP route JSON under `assets/pp/`. Never throws. */
+    public static LoadResult loadAsset(AssetManager assets, String fileName) {
         if (assets == null) {
             return new LoadResult(null, "AssetManager 不可用");
         }
+        if (fileName == null || fileName.trim().isEmpty()) {
+            return new LoadResult(null, "路线文件名为空");
+        }
+        String trimmed = fileName.trim();
+        String assetPath = trimmed.startsWith(ASSET_ROUTE_DIR) ? trimmed : (ASSET_ROUTE_DIR + trimmed);
+        String displayName = trimmed.startsWith(ASSET_ROUTE_DIR)
+                ? trimmed.substring(ASSET_ROUTE_DIR.length())
+                : trimmed;
         try {
-            JSONObject assetJson = readAssetJson(assets, ASSET_ROUTE_PATH);
-            return new LoadResult(parse(assetJson, "BuildPP:Experimental.pp.json"), "");
+            JSONObject assetJson = readAssetJson(assets, assetPath);
+            return new LoadResult(parse(assetJson, "BuildPP:" + displayName), "");
         } catch (IOException io) {
-            return new LoadResult(null, "缺少编译打包路径 " + ASSET_ROUTE_PATH + ": " + io.getMessage());
+            return new LoadResult(null, "缺少编译打包路径 " + assetPath + ": " + io.getMessage());
         } catch (JSONException jsonEx) {
-            return new LoadResult(null, "路径 JSON 解析失败 (" + ASSET_ROUTE_PATH + "): " + jsonEx.getMessage());
+            return new LoadResult(null, "路径 JSON 解析失败 (" + assetPath + "): " + jsonEx.getMessage());
         } catch (RuntimeException ex) {
-            return new LoadResult(null, "路径加载异常: " + ex.getMessage());
+            return new LoadResult(null, "路径加载异常 (" + assetPath + "): " + ex.getMessage());
         }
     }
 
@@ -195,26 +230,30 @@ public final class PedroRouteLoader {
         double startRad;
         double endRad;
         Path headedPath;
+        HeadingMode headingMode;
         switch (type) {
             case "linear":
                 startRad = wrapDegreesToRad(heading.getDouble("startDeg"));
                 endRad = wrapDegreesToRad(heading.getDouble("endDeg"));
                 headedPath = linearHeading(basePath, startRad, endRad);
+                headingMode = HeadingMode.LINEAR;
                 break;
             case "constant":
                 startRad = endRad = wrapDegreesToRad(heading.getDouble("degrees"));
                 headedPath = basePath.constant(startRad);
+                headingMode = HeadingMode.CONSTANT;
                 break;
             case "tangential":
                 boolean rev = heading.optBoolean("reverse", false);
                 headedPath = rev ? basePath.reverseTangent() : basePath.tangent();
                 startRad = Maths.wrap(headedPath.heading(0.0));
                 endRad = Maths.wrap(headedPath.heading(1.0));
+                headingMode = rev ? HeadingMode.REVERSE_TANGENTIAL : HeadingMode.TANGENTIAL;
                 break;
             default:
                 throw new JSONException("不支持的航向模式：" + type);
         }
-        return new Leg(headedPath, name, waitBeforeMs, waitAfterMs, startRad, endRad);
+        return new Leg(headedPath, name, waitBeforeMs, waitAfterMs, startRad, endRad, headingMode);
     }
 
     private static Pose point(JSONObject obj) throws JSONException {
@@ -230,13 +269,7 @@ public final class PedroRouteLoader {
     }
 
     private static Path linearHeading(Path path, final double startRad, final double endRad) {
-        final double wrappedStart = Maths.wrap(startRad);
-        final double turn = Maths.wrap(Maths.wrap(endRad) - wrappedStart);
-        return path.heading((curve, t) -> {
-            double len = curve.length();
-            double frac = len > 1e-6 ? Maths.clip(1.0 - curve.remainingDistance(t) / len, 0.0, 1.0) : 1.0;
-            return Maths.wrap(wrappedStart + turn * frac);
-        });
+        return path.heading(Interpolator.linear(Maths.wrap(startRad), Maths.wrap(endRad)));
     }
 
     /**

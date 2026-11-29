@@ -16,16 +16,26 @@ apply plugin: 'com.android.application'
 apply from: '../build.common.gradle'
 apply from: '../build.dependencies.gradle'
 
-def ppSourceFile = rootProject.file('PP/Experimental.pp.json')
+def ppSourceDir = rootProject.file('PP')
+def requiredPpFiles = [
+        'Experimental.pp.json',
+        'AutoRed1rudongdown.pp.json',
+        'AutoRed1rudongup.pp.json'
+]
 def generatedPpAssetsDir = layout.buildDirectory.dir('generated/ppAssets').get().asFile
 
 tasks.register('syncExperimentalPpRoute', Sync) {
     doFirst {
-        if (!ppSourceFile.exists()) {
-            throw new GradleException("Missing required PP route file: ${ppSourceFile.absolutePath}")
+        requiredPpFiles.each { fileName ->
+            def f = new File(ppSourceDir, fileName)
+            if (!f.exists()) {
+                throw new GradleException("Missing required PP route file: ${f.absolutePath}")
+            }
         }
     }
-    from(ppSourceFile)
+    from(ppSourceDir) {
+        include '*.pp.json'
+    }
     into(new File(generatedPpAssetsDir, 'pp'))
 }
 

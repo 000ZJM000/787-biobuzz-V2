@@ -9,11 +9,11 @@ import org.firstinspires.ftc.teamcode.v2.config.CalibrationStore;
 import org.firstinspires.ftc.teamcode.v2.config.CalibrationStore.ChassisPidData;
 import org.firstinspires.ftc.teamcode.v2.config.CalibrationStore.FlywheelCalibrationData;
 import org.firstinspires.ftc.teamcode.v2.config.RobotConfig;
+import org.firstinspires.ftc.teamcode.v2.config.RobotStateStorage;
 import org.firstinspires.ftc.teamcode.v2.core.BatteryVoltage;
 import org.firstinspires.ftc.teamcode.v2.core.ControlLoop;
 import org.firstinspires.ftc.teamcode.v2.core.Maths;
 import org.firstinspires.ftc.teamcode.v2.handoff.AutoTeleOpHandoff;
-import org.firstinspires.ftc.teamcode.v2.handoff.AutoTeleOpHandoff.RestoreStatus;
 import org.firstinspires.ftc.teamcode.v2.localization.HybridLocalizer;
 import org.firstinspires.ftc.teamcode.v2.shooting.ChassisAimController;
 import org.firstinspires.ftc.teamcode.v2.shooting.ShotModel;
@@ -25,22 +25,20 @@ import java.util.Locale;
 
 /**
  * 787C V2 Headless TeleOp:
- * - Origin & headless frame: back-left corner when one driver faces the opposite driver (+forward).
- * - Hybrid Pinpoint + Control Hub IMU localization, with Auto->TeleOp handoff ready.
- * - Small-ball hit priority: aims from rotated small-ball launch point and pivots around it (ICR).
- * - Wide-angle lock + stability detection firing gate.
- * - 12 V battery voltage compensation for flywheel & chassis auto-aim.
- * - Gamepad1 right_bumper is INTAKE REVERSE (never shoots!).
+ * - Auto->TeleOp localization &amp; IMU handoff cloned from 000ZJM000/FTC27570-26-27HangZhou1.
+ * - Fixed field-wide baseline shot parameters: 3600 RPM, small pitch 0.47, big pitch 0.15.
+ * - Target auto-aim module shielded; Gamepad1 matches Teleop01 (no auto-aim, no RPM/pitch/PID trim).
+ * - Gamepad2 RB snaps rear shooter due LEFT on left half (&lt; 72 in) or due RIGHT on right half (&gt;= 72 in);
+ *   all other Gamepad2 bindings match Teleop01.
  * - Zero-crash robustness: catches runtime errors safely instead of crashing mid-match.
  */
-@TeleOp(name = "01 787C 无头手动", group = "787C V2")
+@TeleOp(name = BioBuzzV2TeleOp.OPMODE_NAME, group = "787C V2")
 public final class BioBuzzV2TeleOp extends LinearOpMode {
+    public static final String OPMODE_NAME = "01 787C 无头手动";
     private static final String TAG = "BioBuzzV2TeleOp";
     private static final double TUNER_RPM_STEP = 5.0;
     private static final double TUNER_PITCH_STEP = 0.005;
     private static final double TUNER_KF_STEP = 0.00001;
-    private static final double AIM_KP_STEP = 0.05;
-    private static final double AIM_KD_STEP = 0.005;
 
     @Override
     public void runOpMode() throws InterruptedException {
@@ -51,56 +49,52 @@ public final class BioBuzzV2TeleOp extends LinearOpMode {
         DriveSubsystem drive = new DriveSubsystem(hardwareMap, battery);
         ShooterMechanism shooter = new ShooterMechanism(hardwareMap, battery);
         HybridLocalizer localizer = new HybridLocalizer(hardwareMap, battery);
-        ChassisAimController aimController = new ChassisAimController();
+        ChassisAimController snapController = new ChassisAimController();
         ShotModel shotModel = new ShotModel(store);
 
         ChassisPidData loadedAimPid = store.readChassisPid();
-        aimController.loadFrom(loadedAimPid);
+        snapController.loadFrom(loadedAimPid);
         FlywheelCalibrationData fwCal = store.readFlywheelCalibration();
         shooter.applyFlywheelConfig(fwCal);
 
-        double calRpmRed = fwCal.calRpmRed;
-        double calRpmBlue = fwCal.calRpmBlue;
-        double calSmallPitchRed = fwCal.calSmallPitchRed;
-        double calSmallPitchBlue = fwCal.calSmallPitchBlue;
-        double calBigPitchRed = fwCal.calBigPitchRed;
-        double calBigPitchBlue = fwCal.calBigPitchBlue;
-        double aimKp = loadedAimPid.kP;
-        double aimKd = loadedAimPid.kD;
+        double baseTargetRpm = RobotConfig.FLYWHEEL_DEFAULT_RPM;
+        double baseSmallPitch = RobotConfig.DEFAULT_SMALL_PITCH;
+        double baseBigPitch = RobotConfig.DEFAULT_BIG_PITCH;
+
+        shooter.setGatesOpen(false);
+        shooter.setPitches(baseSmallPitch, baseBigPitch);
 
         boolean startedTeleOp = false;
         try (ControlLoop loop = new ControlLoop(hardwareMap)) {
             localizer.attachExisting();
-            RestoreStatus restoreStatus = RestoreStatus.WAITING_SENSOR;
-            boolean lastInitB = false;
+            boolean poseInitialized = false;
+            boolean lastInitB = (gamepad1 != null && gamepad1.b) || (gamepad2 != null && gamepad2.b);
 
             while (opModeInInit()) {
                 double now = loop.beginFrame();
                 battery.update(now);
-                localizer.update();
 
-                boolean initB = gamepad1.b || gamepad2.b;
-                if (initB && !lastInitB && AutoTeleOpHandoff.hasValidHandoff(store)) {
+                boolean initB = (gamepad1 != null && gamepad1.b) || (gamepad2 != null && gamepad2.b);
+                if (initB && !lastInitB && RobotStateStorage.hasAutoPose()) {
+                    RobotStateStorage.clearAutoPose();
                     AutoTeleOpHandoff.clear(store);
-                    localizer.anchorManualCorner();
+                    poseInitialized = localizer.anchorManualCorner();
+                } else {
+                    poseInitialized = AutoTeleOpHandoff.syncTeleOpPose(localizer, poseInitialized);
                 }
                 lastInitB = initB;
 
-                if (restoreStatus == RestoreStatus.WAITING_SENSOR || !localizer.isAnchored()) {
-                    restoreStatus = AutoTeleOpHandoff.restoreToLocalizer(localizer, store);
-                }
-
-                telemetry.addLine("=== 787C 无头手动 (小球优先 / 混合IMU / 压降补偿) ===");
-                telemetry.addData("电池电压", battery.measured() ? String.format(Locale.US, "%.2f V (补偿×%.2f)", battery.volts(), battery.scaleFactor()) : "未测(按12V)");
-                telemetry.addData("自动接续", "%s | %s", restoreStatus.name(), AutoTeleOpHandoff.summary());
+                telemetry.addLine("=== 787C 无头手动 (hangzhou1接续 / 屏蔽自瞄 / 全场3600+0.47+0.15) ===");
+                telemetry.addData("电池电压", battery.measured()
+                        ? String.format(Locale.US, "%.2f V (补偿×%.2f)", battery.volts(), battery.scaleFactor())
+                        : "未测(按12V)");
+                telemetry.addData("自动接续", AutoTeleOpHandoff.summary());
                 telemetry.addData("定位状态", "%s | %s", localizer.getStatus(), localizer.getFusionSummary());
                 telemetry.addData("当前位姿", "右 %.1f / 前 %.1f in | 车头 %+.1f°",
                         localizer.getRightIn(), localizer.getForwardIn(), Math.toDegrees(localizer.getHeadingRad()));
-                telemetry.addData("射表模型", shotModel.summary());
-                telemetry.addData("底盘 Aim PID", "P=%.3f I=%.3f D=%.4f kS=%.3f (%s)",
-                        aimController.getKp(), aimController.getKi(), aimController.getKd(), aimController.getKs(), loadedAimPid.source);
-                telemetry.addData("SD 校准目录", store.directoryPath());
-                telemetry.addLine("提示：若无自动接续，请放左后角车头朝前按 START；INIT中按B放弃自动接续");
+                telemetry.addData("固定参数", "%.0f RPM | 小%.2f 大%.2f | 副手RB半场分界%.0fin",
+                        baseTargetRpm, baseSmallPitch, baseBigPitch, RobotConfig.HALF_FIELD_DIVIDER_RIGHT_IN);
+                telemetry.addLine("提示：若无自动接续，放左后角车头朝前按 START；INIT中按B放弃接续");
                 telemetry.update();
                 sleep(25);
             }
@@ -108,20 +102,25 @@ public final class BioBuzzV2TeleOp extends LinearOpMode {
 
             startedTeleOp = true;
             loop.beginFrame();
-            localizer.update();
-            if (!localizer.isAnchored() && localizer.isReadyForAnchor()) {
-                RestoreStatus rs = AutoTeleOpHandoff.restoreToLocalizer(localizer, store);
-                if (rs == RestoreStatus.WAITING_SENSOR) localizer.anchorManualCorner();
+            if (!RobotStateStorage.hasAutoPose() && localizer.canAnchorPosition()) {
+                localizer.anchorManualCorner();
+                poseInitialized = true;
+            } else {
+                poseInitialized = AutoTeleOpHandoff.syncTeleOpPose(localizer, poseInitialized);
             }
 
-            boolean autoAimEnabled = true;
-            boolean useShotModel = shotModel.hasModel();
+            boolean useShotModel = false;
             boolean rightBlueGoal = AutoTeleOpHandoff.alliance() == AutoTeleOpHandoff.Alliance.BLUE;
+            shooter.setGatesOpen(false);
+            shooter.setPitches(baseSmallPitch, baseBigPitch);
+
             double driverYawZero = 0.0;
             double headingLockTarget = localizer.getHeadingRad();
             boolean headingLockActive = false;
-            boolean firingActive = false;
-            double fireStableTimer = 0.0;
+            boolean gp2SnapActive = false;
+            double gp2SnapTargetHeadingRad = headingLockTarget;
+
+            FeedShootState feedShoot = new FeedShootState();
             double rpmTrim = 0.0;
             double smallPitchTrim = 0.0;
             double bigPitchTrim = 0.0;
@@ -145,56 +144,43 @@ public final class BioBuzzV2TeleOp extends LinearOpMode {
                     currG2.copy(gamepad2);
 
                     battery.update(now);
-                    localizer.update();
+                    poseInitialized = AutoTeleOpHandoff.syncTeleOpPose(localizer, poseInitialized);
 
                     double chassisHeading = localizer.getHeadingRad();
                     double yawRate = localizer.getYawRateRadPerSec();
                     double[] launchPt = localizer.getSmallBallLaunchPointIn();
                     double launchFwdIn = launchPt[0];
                     double launchLeftIn = launchPt[1];
-                    double launchRightIn = -launchLeftIn;
+                    double rightIn = localizer.getRightIn();
 
-                    // 1. Target goal selection with hysteresis
+                    // Half tracking for optional shotModel toggle (GP2 X)
                     if (!rightBlueGoal) {
-                        if (launchRightIn > RobotConfig.GOAL_SWITCH_TO_BLUE_RIGHT_IN) rightBlueGoal = true;
+                        if (launchFwdIn > RobotConfig.GOAL_SWITCH_TO_BLUE_FORWARD_IN) rightBlueGoal = true;
                     } else {
-                        if (launchRightIn < RobotConfig.GOAL_SWITCH_TO_RED_RIGHT_IN) rightBlueGoal = false;
+                        if (launchFwdIn < RobotConfig.GOAL_SWITCH_TO_RED_FORWARD_IN) rightBlueGoal = false;
                     }
 
-                    // 2. Gamepad1 actions & live Aim PID tuning
-                    if (currG1.x && !prevG1.x && !currG1.start) {
-                        autoAimEnabled = !autoAimEnabled;
-                        aimController.reset();
-                    }
+                    // 1. Gamepad1 actions (strictly Teleop01: NO auto-aim, NO RPM/pitch/PID tuning)
                     if (currG1.a && !prevG1.a && !currG1.start) {
                         shooter.toggleShovel();
                     }
-                    if ((currG1.start && !prevG1.start && !currG1.a && !currG1.b && !currG1.x && !currG1.y)
-                            || (currG1.y && !prevG1.y && !currG1.start)) {
-                        localizer.anchorManualCorner();
+                    if (currG1.start && !prevG1.start && !currG1.a && !currG1.b && !currG1.x && !currG1.y) {
+                        if (localizer.anchorManualCorner()) {
+                            poseInitialized = true;
+                        }
                         driverYawZero = 0.0;
                         headingLockActive = false;
                         headingLockTarget = localizer.getHeadingRad();
-                        aimController.reset();
+                        gp2SnapActive = false;
+                        snapController.reset();
                     }
-                    if ((currG1.options && !prevG1.options) || (currG1.back && !prevG1.back && !currG1.start)) {
+                    if (currG1.y && !prevG1.y && !currG1.start) {
                         driverYawZero = chassisHeading;
                         headingLockActive = false;
                         headingLockTarget = chassisHeading;
                     }
 
-                    boolean aimPidEdited = false;
-                    if (!currG1.start) {
-                        if (currG1.dpad_up && !prevG1.dpad_up) { aimKp = Maths.clip(aimKp + AIM_KP_STEP, 0.0, 5.0); aimPidEdited = true; }
-                        if (currG1.dpad_down && !prevG1.dpad_down) { aimKp = Maths.clip(aimKp - AIM_KP_STEP, 0.0, 5.0); aimPidEdited = true; }
-                        if (currG1.dpad_right && !prevG1.dpad_right) { aimKd = Maths.clip(aimKd + AIM_KD_STEP, 0.0, 1.0); aimPidEdited = true; }
-                        if (currG1.dpad_left && !prevG1.dpad_left) { aimKd = Maths.clip(aimKd - AIM_KD_STEP, 0.0, 1.0); aimPidEdited = true; }
-                    }
-                    if (aimPidEdited) {
-                        aimController.setGains(aimKp, loadedAimPid.kI, aimKd, loadedAimPid.kS, loadedAimPid.maxTurn);
-                    }
-
-                    // 3. Gamepad2 tuning & SD save
+                    // 2. Gamepad2 actions (Teleop01 bindings, with RB repurposed to half-field cardinal snap-aim)
                     boolean gp2LTReverse = currG2.left_trigger > RobotConfig.GP2_TRIGGER_THRESHOLD;
                     boolean gp2RTReverse = currG2.right_trigger > RobotConfig.GP2_TRIGGER_THRESHOLD;
                     if (currG2.x && !prevG2.x && !currG2.start) {
@@ -212,33 +198,23 @@ public final class BioBuzzV2TeleOp extends LinearOpMode {
                     if (!currG2.start) {
                         if (currG2.dpad_up && !prevG2.dpad_up) {
                             if (useShotModel) rpmTrim += TUNER_RPM_STEP;
-                            else if (!rightBlueGoal) calRpmRed = Maths.clip(calRpmRed + TUNER_RPM_STEP, 0.0, 6000.0);
-                            else calRpmBlue = Maths.clip(calRpmBlue + TUNER_RPM_STEP, 0.0, 6000.0);
+                            else baseTargetRpm = Maths.clip(baseTargetRpm + TUNER_RPM_STEP, 0.0, 6000.0);
                         }
                         if (currG2.dpad_down && !prevG2.dpad_down) {
                             if (useShotModel) rpmTrim -= TUNER_RPM_STEP;
-                            else if (!rightBlueGoal) calRpmRed = Maths.clip(calRpmRed - TUNER_RPM_STEP, 0.0, 6000.0);
-                            else calRpmBlue = Maths.clip(calRpmBlue - TUNER_RPM_STEP, 0.0, 6000.0);
+                            else baseTargetRpm = Maths.clip(baseTargetRpm - TUNER_RPM_STEP, 0.0, 6000.0);
                         }
                         if (currG2.dpad_left && !prevG2.dpad_left) {
                             if (useShotModel) smallPitchTrim -= TUNER_PITCH_STEP;
-                            else if (!rightBlueGoal) calSmallPitchRed = Maths.clip(calSmallPitchRed - TUNER_PITCH_STEP, 0.0, 1.0);
-                            else calSmallPitchBlue = Maths.clip(calSmallPitchBlue - TUNER_PITCH_STEP, 0.0, 1.0);
+                            else baseSmallPitch = Maths.clip(baseSmallPitch - TUNER_PITCH_STEP, 0.0, 1.0);
                         }
                         if (currG2.dpad_right && !prevG2.dpad_right) {
                             if (useShotModel) smallPitchTrim += TUNER_PITCH_STEP;
-                            else if (!rightBlueGoal) calSmallPitchRed = Maths.clip(calSmallPitchRed + TUNER_PITCH_STEP, 0.0, 1.0);
-                            else calSmallPitchBlue = Maths.clip(calSmallPitchBlue + TUNER_PITCH_STEP, 0.0, 1.0);
+                            else baseSmallPitch = Maths.clip(baseSmallPitch + TUNER_PITCH_STEP, 0.0, 1.0);
                         }
                         if (currG2.left_bumper && !prevG2.left_bumper) {
                             if (useShotModel) bigPitchTrim -= TUNER_PITCH_STEP;
-                            else if (!rightBlueGoal) calBigPitchRed = Maths.clip(calBigPitchRed - TUNER_PITCH_STEP, 0.0, 1.0);
-                            else calBigPitchBlue = Maths.clip(calBigPitchBlue - TUNER_PITCH_STEP, 0.0, 1.0);
-                        }
-                        if (currG2.right_bumper && !prevG2.right_bumper) {
-                            if (useShotModel) bigPitchTrim += TUNER_PITCH_STEP;
-                            else if (!rightBlueGoal) calBigPitchRed = Maths.clip(calBigPitchRed + TUNER_PITCH_STEP, 0.0, 1.0);
-                            else calBigPitchBlue = Maths.clip(calBigPitchBlue + TUNER_PITCH_STEP, 0.0, 1.0);
+                            else baseBigPitch = Maths.clip(baseBigPitch - TUNER_PITCH_STEP, 0.0, 1.0);
                         }
                         if (currG2.a && !prevG2.a) {
                             shooter.setPidF(shooter.getKp(), shooter.getKi(), shooter.getKd(), shooter.getKf() + TUNER_KF_STEP);
@@ -250,61 +226,59 @@ public final class BioBuzzV2TeleOp extends LinearOpMode {
 
                     if (currG2.start && currG2.x && !(prevG2.start && prevG2.x)) {
                         FlywheelCalibrationData updatedFw = new FlywheelCalibrationData(
-                                fwCal.defaultRpm, shooter.getKp(), shooter.getKi(), shooter.getKd(), shooter.getKf(),
-                                calRpmRed, calRpmBlue, calSmallPitchRed, calSmallPitchBlue, calBigPitchRed, calBigPitchBlue,
+                                baseTargetRpm, shooter.getKp(), shooter.getKi(), shooter.getKd(), shooter.getKf(),
+                                baseTargetRpm, baseTargetRpm, baseSmallPitch, baseSmallPitch, baseBigPitch, baseBigPitch,
                                 fwCal.voltageModelCalibrated, fwCal.refRpm, fwCal.kSVolts, fwCal.kVVolts, fwCal.kQVolts, fwCal.rmsVoltsErr,
                                 fwCal.pid12vCalibrated, fwCal.pid12vKp, fwCal.pid12vKi, fwCal.pid12vKd);
                         boolean fwOk = store.saveFlywheelCalibration(updatedFw);
                         if (fwOk) fwCal = updatedFw;
-                        boolean pidOk = store.saveChassisPid(new ChassisPidData(
-                                aimKp, loadedAimPid.kI, aimKd, loadedAimPid.kS, loadedAimPid.maxTurn,
-                                BatteryVoltage.NOMINAL_VOLTS, loadedAimPid.steadyErrorDeg, "teleop_tuned"));
-                        saveNotice = (fwOk && pidOk) ? "已保存SD校准JSON" : "SD写入失败";
+                        saveNotice = fwOk ? "已保存SD校准JSON" : "SD写入失败";
                     }
 
-                    // 4. Solve shot parameters from ShotModel or Red/Blue calibrated constants
-                    FlywheelCalibrationData activeFallback = new FlywheelCalibrationData(
-                            fwCal.defaultRpm, shooter.getKp(), shooter.getKi(), shooter.getKd(), shooter.getKf(),
-                            calRpmRed, calRpmBlue, calSmallPitchRed, calSmallPitchBlue, calBigPitchRed, calBigPitchBlue,
-                            fwCal.voltageModelCalibrated, fwCal.refRpm, fwCal.kSVolts, fwCal.kVVolts, fwCal.kQVolts, fwCal.rmsVoltsErr,
-                            fwCal.pid12vCalibrated, fwCal.pid12vKp, fwCal.pid12vKi, fwCal.pid12vKd);
-
-                    ShotSolution solution = shotModel.solveForLaunchPoint(launchFwdIn, launchLeftIn, rightBlueGoal, activeFallback);
-                    double targetRpm;
-                    double smallPitch;
-                    double bigPitch;
-                    if (useShotModel && solution.fromModel) {
-                        targetRpm = Maths.clip(solution.targetRpm + rpmTrim, 0.0, 6000.0);
-                        smallPitch = Maths.clip(solution.smallPitch + smallPitchTrim, RobotConfig.PITCH_MIN, RobotConfig.PITCH_MAX);
-                        bigPitch = Maths.clip(solution.bigPitch + bigPitchTrim, RobotConfig.PITCH_MIN, RobotConfig.PITCH_MAX);
-                    } else {
-                        targetRpm = rightBlueGoal ? calRpmBlue : calRpmRed;
-                        smallPitch = rightBlueGoal ? calSmallPitchBlue : calSmallPitchRed;
-                        bigPitch = rightBlueGoal ? calBigPitchBlue : calBigPitchRed;
+                    // 3. Field-wide shot parameters (default fixed 3600 RPM / small 0.47 / big 0.15)
+                    double targetRpm = baseTargetRpm;
+                    double smallPitch = baseSmallPitch;
+                    double bigPitch = baseBigPitch;
+                    ShotSolution solution = null;
+                    if (useShotModel) {
+                        FlywheelCalibrationData activeFallback = new FlywheelCalibrationData(
+                                baseTargetRpm, shooter.getKp(), shooter.getKi(), shooter.getKd(), shooter.getKf(),
+                                baseTargetRpm, baseTargetRpm, baseSmallPitch, baseSmallPitch, baseBigPitch, baseBigPitch,
+                                fwCal.voltageModelCalibrated, fwCal.refRpm, fwCal.kSVolts, fwCal.kVVolts, fwCal.kQVolts, fwCal.rmsVoltsErr,
+                                fwCal.pid12vCalibrated, fwCal.pid12vKp, fwCal.pid12vKi, fwCal.pid12vKd);
+                        solution = shotModel.solveForLaunchPoint(launchFwdIn, launchLeftIn, rightBlueGoal, activeFallback);
+                        if (solution.fromModel) {
+                            targetRpm = Maths.clip(solution.targetRpm + rpmTrim, 0.0, 6000.0);
+                            smallPitch = Maths.clip(solution.smallPitch + smallPitchTrim, RobotConfig.PITCH_MIN, RobotConfig.PITCH_MAX);
+                            bigPitch = Maths.clip(solution.bigPitch + bigPitchTrim, RobotConfig.PITCH_MIN, RobotConfig.PITCH_MAX);
+                        }
                     }
 
-                    // 5. Headless chassis drive + small-ball-pivot Auto-Aim + Heading Lock
+                    // 4. Headless drive + Deputy RB Left/Right cardinal snap + Heading Lock (auto-aim module shielded)
                     double fwd = Maths.deadzone(-currG1.left_stick_y, RobotConfig.STICK_DEADZONE);
                     double left = Maths.deadzone(-currG1.left_stick_x, RobotConfig.STICK_DEADZONE);
                     double manualTurnCcw = -Maths.deadzone(currG1.right_stick_x, RobotConfig.STICK_DEADZONE);
 
-                    boolean rtAiming = currG1.right_trigger > RobotConfig.RT_AIM_THRESHOLD;
-                    boolean aimActive = autoAimEnabled && rtAiming && localizer.isPoseValidForAim();
                     boolean headingUsable = localizer.isHeadingUsable();
-
+                    boolean gp2SnapRequested = currG2.right_bumper && headingUsable && localizer.hasPositionAnchor();
                     double turnCcw = manualTurnCcw;
-                    double pivotFwdIn = 0.0;
-                    double pivotLeftIn = 0.0;
 
-                    if (aimActive) {
+                    if (gp2SnapRequested) {
+                        if (!gp2SnapActive) {
+                            gp2SnapTargetHeadingRad = computeHalfFieldSnapChassisHeadingRad(rightIn);
+                            snapController.reset();
+                        }
+                        gp2SnapActive = true;
                         headingLockActive = false;
-                        turnCcw = aimController.updateTurn(
-                                solution.targetChassisHeadingRad, chassisHeading, yawRate, dt, battery);
-                        // Rotate around small-ball launch center for small-ball hit priority
-                        pivotFwdIn = RobotConfig.smallBallLaunchForwardIn();
-                        pivotLeftIn = RobotConfig.smallBallLaunchLeftIn();
+                        turnCcw = snapController.updateTurn(
+                                gp2SnapTargetHeadingRad, chassisHeading, yawRate, dt, battery);
                     } else {
-                        aimController.reset();
+                        if (gp2SnapActive) {
+                            gp2SnapActive = false;
+                            snapController.reset();
+                            headingLockActive = false;
+                            headingLockTarget = chassisHeading;
+                        }
                         boolean turnInput = Math.abs(manualTurnCcw) > 0.0;
                         boolean moveInput = Math.abs(fwd) > 0.0 || Math.abs(left) > 0.0;
                         boolean spinning = Math.abs(yawRate) > RobotConfig.HEADING_YAW_RATE_THRESHOLD;
@@ -333,102 +307,61 @@ public final class BioBuzzV2TeleOp extends LinearOpMode {
                         drive.driveFieldWithPivot(
                                 fwd, left, turnCcw,
                                 Maths.wrap(chassisHeading - driverYawZero),
-                                pivotFwdIn, pivotLeftIn,
-                                1.0, RobotConfig.ENABLE_MANUAL_DRIVE_VOLTAGE_COMP && !aimActive);
+                                0.0, 0.0,
+                                1.0, RobotConfig.ENABLE_MANUAL_DRIVE_VOLTAGE_COMP && !gp2SnapActive);
                     } else {
                         drive.driveRobotWithPivot(
-                                fwd, left, turnCcw, pivotFwdIn, pivotLeftIn,
+                                fwd, left, turnCcw,
+                                0.0, 0.0,
                                 1.0, RobotConfig.ENABLE_MANUAL_DRIVE_VOLTAGE_COMP);
                     }
 
-                    // 6. Flywheel PD + 12 V compensation
+                    // 5. Flywheel PD + 12 V compensation
                     shooter.updateFlywheel(targetRpm, dt);
                     shooter.setPitches(smallPitch, bigPitch);
 
-                    // 7. Firing State Machine (Wide-Angle Lock + Stability Detection, NO RB shooting!)
-                    boolean rbIntakeReverse = currG1.right_bumper;
+                    // 6. Teleop01 Firing State Machine + Gates + Intake/Transfer (no aim gate)
                     double rt = currG1.right_trigger;
-                    boolean rtFireRequest = rt >= RobotConfig.RT_FIRE_THRESHOLD && !rbIntakeReverse;
-                    boolean rtHeld = rt >= RobotConfig.RT_RELEASE_THRESHOLD && !rbIntakeReverse;
-
-                    boolean aimGateOk = !aimActive || aimController.isAimReadyToFire();
-
-                    if (!firingActive) {
-                        boolean enterable = rtFireRequest && shooter.isRpmReadyLatched() && aimGateOk;
-                        if (enterable) {
-                            fireStableTimer += dt;
-                            if (fireStableTimer >= RobotConfig.ENTER_STABLE_TIME_SEC) {
-                                firingActive = true;
-                                fireStableTimer = 0.0;
-                            }
-                        } else {
-                            fireStableTimer = 0.0;
-                        }
-                    } else {
-                        if (!rtHeld || (aimActive && aimController.isOutsideAbortAngle())) {
-                            firingActive = false;
-                            fireStableTimer = 0.0;
-                        }
-                    }
-
-                    // 8. Gates + Intake/Transfer (RB = Intake Reverse!)
-                    shooter.setGatesOpen(firingActive);
-
+                    boolean rbHeld = currG1.right_bumper;
                     boolean lbHeld = currG1.left_bumper;
                     boolean ltTransferReverse = currG1.left_trigger > RobotConfig.TRIGGER_DEADZONE;
 
-                    double intakePower = 0.0;
-                    double transferPower = 0.0;
-                    if (rbIntakeReverse) {
-                        intakePower = RobotConfig.INTAKE_REVERSE_POWER;
-                        transferPower = 0.0;
-                    } else if (firingActive) {
-                        intakePower = RobotConfig.INTAKE_POWER;
-                        transferPower = RobotConfig.TRANSFER_POWER;
-                    } else if (ltTransferReverse) {
-                        intakePower = 0.0;
-                        transferPower = RobotConfig.TRANSFER_REVERSE_POWER;
-                    } else if (lbHeld) {
-                        intakePower = RobotConfig.INTAKE_POWER;
-                        transferPower = RobotConfig.TRANSFER_POWER;
-                    }
+                    feedShoot.update(
+                            rt, rbHeld, lbHeld, ltTransferReverse,
+                            gp2LTReverse, gp2RTReverse,
+                            shooter.isRpmReadyLatched(), dt);
 
-                    if (gp2LTReverse) intakePower = -RobotConfig.GP2_REVERSE_POWER;
-                    if (gp2RTReverse) transferPower = -RobotConfig.GP2_REVERSE_POWER;
+                    shooter.setGatesOpen(feedShoot.gatesOpen);
+                    shooter.setIntakeTransfer(feedShoot.intakePower, feedShoot.transferPower);
 
-                    shooter.setIntakeTransfer(intakePower, transferPower);
-
-                    // 9. Telemetry
+                    // 7. Telemetry
                     if (now >= nextTelemetry) {
                         nextTelemetry = now + 0.12;
                         telemetry.addData("电池", battery.measured()
                                 ? String.format(Locale.US, "%.2fV (×%.2f)", battery.volts(), battery.scaleFactor())
                                 : "12.0V默认");
-                        telemetry.addData("目标篮筐", "%s (%.1fin) | %s",
-                                rightBlueGoal ? "蓝右(96in)" : "红左(48in)",
-                                solution.distanceIn,
-                                useShotModel && solution.fromModel ? solution.description : "固定红蓝参数(GP2 X切换)");
-                        telemetry.addData("定位", "麦轮(%.1f,%.1f) 小球发射点(%.1f,%.1f) 车头%+.1f°",
-                                localizer.getRightIn(), localizer.getForwardIn(),
-                                launchRightIn, launchFwdIn, Math.toDegrees(chassisHeading));
-                        telemetry.addData("融合状态", "%s | %s", localizer.getStatus(), localizer.getFusionSummary());
-                        telemetry.addData("自瞄/锁止", aimActive
-                                ? String.format(Locale.US, "开(绕小球点) %s | 稳%.2fs",
-                                        aimController.waitingReason(), aimController.getStillSeconds())
-                                : (autoAimEnabled ? (headingLockActive ? "航向锁定中" : "手动驾驶") : "自瞄已关(X开启)"));
+                        telemetry.addData("半场/定向", "%s (右%.1f/%.0fin) | %s",
+                                rightIn >= RobotConfig.HALF_FIELD_DIVIDER_RIGHT_IN ? "右半区(朝正右)" : "左半区(朝正左)",
+                                rightIn, RobotConfig.HALF_FIELD_DIVIDER_RIGHT_IN,
+                                gp2SnapActive ? String.format(Locale.US, "★副手RB正交瞄准中(差%+.1f°)★", snapController.getLastErrorDeg())
+                                        : (headingLockActive ? "航向锁定中" : "手动驾驶(自瞄已屏蔽)"));
+                        telemetry.addData("定位", "右%.1f 前%.1f in | 车头%+.1f° | %s",
+                                rightIn, localizer.getForwardIn(), Math.toDegrees(chassisHeading), localizer.getFusionSummary());
                         telemetry.addData("飞轮 RPM", "%.0f / %.0f (%s | FF %.2fV 输出 %.2fV | %s)",
                                 shooter.getFilteredRpm(), targetRpm,
                                 shooter.isRpmReadyLatched() ? "达速" : "加速中",
                                 shooter.getFeedforwardVolts(), shooter.getDeliveredVolts(),
                                 shooter.getVoltageModelSummary());
-                        telemetry.addData("发射/供弹", "%s | Intake %.2f Transfer %.2f | 铲:%s",
-                                rbIntakeReverse ? "RB吸球反转!" : firingActive ? "★发射中★" : "待命",
-                                intakePower, transferPower, shooter.isShovelHigh() ? "升" : "降");
-                        telemetry.addData("俯仰/系数", "小%.3f 大%.3f | Aim P=%.2f D=%.4f | kF=%.5f",
-                                smallPitch, bigPitch, aimKp, aimKd, shooter.getKf());
+                        telemetry.addData("发射/供弹", "%s | 稳定%.2f/%.2fs | Intake %.2f Transfer %.2f | 铲:%s",
+                                feedShoot.firingActive ? (rbHeld ? "★RB强射中★" : "★RT发射中★") : "待命",
+                                feedShoot.stableTimer, RobotConfig.ENTER_STABLE_TIME_SEC,
+                                feedShoot.intakePower, feedShoot.transferPower, shooter.isShovelHigh() ? "升" : "降");
+                        telemetry.addData("俯仰/系数", "小%.3f 大%.3f | kF=%.5f | 模式:%s",
+                                smallPitch, bigPitch, shooter.getKf(),
+                                (useShotModel && solution != null && solution.fromModel) ? "射表" : "全场固定");
                         if (!saveNotice.isEmpty()) telemetry.addData("SD保存", saveNotice);
-                        telemetry.addLine("G1: LB吸 RB反转吸 LT退中转 RT瞄射 X切自瞄 A铲 Y重锚 Options归前");
-                        telemetry.addLine("G2: 上下RPM 左右小俯仰 LB/RB大俯仰 A/B调kF X切模型 Y重零IMU Start+X存SD");
+                        telemetry.addLine("主手(Teleop01): LB吸 RB强射 LT退中转 RT射击 A铲 Start重锚 Y重置无头");
+                        telemetry.addLine("副手: RB左/右正交瞄 上下RPM 左右小俯仰 LB降大俯仰 LT/RT反转 A/B调kF Y重零IMU Start+X存");
                         telemetry.update();
                     }
 
@@ -439,17 +372,102 @@ public final class BioBuzzV2TeleOp extends LinearOpMode {
                     drive.stop();
                     shooter.setGatesOpen(false);
                     shooter.setIntakeTransfer(0.0, 0.0);
-                    firingActive = false;
+                    feedShoot.reset();
                 }
             }
         } catch (RuntimeException fatalGuard) {
             RobotLog.ee(TAG, "TeleOp outer exception caught safely: %s", fatalGuard.toString());
         } finally {
             if (startedTeleOp) {
+                RobotStateStorage.clearAutoPose();
                 AutoTeleOpHandoff.clear(store);
             }
             ControlLoop.safeStop("drive", new Runnable() { @Override public void run() { drive.stop(); } });
             ControlLoop.safeStop("shooter", new Runnable() { @Override public void run() { shooter.stopAll(); } });
+        }
+    }
+
+    /**
+     * Facing from our driver toward opposite driver (+forward):
+     * Boundary is rightIn == RobotConfig.HALF_FIELD_DIVIDER_RIGHT_IN (72.0 in = 3 tiles).
+     * Left half (rightIn &lt; 72.0): aim rear shooter due LEFT (+90 deg) -&gt; chassis heading -90 deg.
+     * Right half (rightIn &gt;= 72.0): aim rear shooter due RIGHT (-90 deg) -&gt; chassis heading +90 deg.
+     */
+    public static double computeHalfFieldSnapChassisHeadingRad(double rightIn) {
+        boolean rightHalf = Double.isFinite(rightIn) && rightIn >= RobotConfig.HALF_FIELD_DIVIDER_RIGHT_IN;
+        double desiredShotBearingRad = rightHalf ? (-Math.PI / 2.0) : (Math.PI / 2.0);
+        return RobotConfig.headingFromShotBearing(desiredShotBearingRad);
+    }
+
+    /**
+     * Pure-Java TeleOp feeding &amp; shooting state machine matching Teleop01 (no aim gate):
+     * - RB + rpmReadyLatched fires immediately (bypassing ENTER_STABLE_TIME_SEC)
+     * - RT &gt;= RT_FIRE_THRESHOLD (0.85) &amp;&amp; rpmReadyLatched enters firing after ENTER_STABLE_TIME_SEC (0.10 s)
+     * - Holds firing while (RT &gt;= RT_RELEASE_THRESHOLD (0.50) || RB)
+     * - Priority when not firing: LT transfer reverse (-0.35) &gt; LB intake+transfer (1.0/1.0) &gt; 0.0/0.0
+     * - GP2 LT / RT independently override intake / transfer to -GP2_REVERSE_POWER (-0.80).
+     */
+    public static final class FeedShootState {
+        public boolean firingActive = false;
+        public double stableTimer = 0.0;
+        public boolean gatesOpen = false;
+        public double intakePower = 0.0;
+        public double transferPower = 0.0;
+
+        public void reset() {
+            firingActive = false;
+            stableTimer = 0.0;
+            gatesOpen = false;
+            intakePower = 0.0;
+            transferPower = 0.0;
+        }
+
+        public void update(double rt, boolean rb, boolean lb, boolean ltReverse,
+                           boolean gp2LtReverse, boolean gp2RtReverse,
+                           boolean rpmReadyLatched, double dt) {
+            double safeDt = Double.isFinite(dt) && dt > 0.0 ? dt : 0.0;
+            boolean rtFireRequest = Double.isFinite(rt) && rt >= RobotConfig.RT_FIRE_THRESHOLD;
+            boolean rtHeld = Double.isFinite(rt) && rt >= RobotConfig.RT_RELEASE_THRESHOLD;
+
+            if (!firingActive) {
+                boolean enterable = rtFireRequest && rpmReadyLatched;
+                boolean rbForceFire = rb && rpmReadyLatched;
+                if (enterable || rbForceFire) {
+                    stableTimer += safeDt;
+                    if (stableTimer >= RobotConfig.ENTER_STABLE_TIME_SEC || rbForceFire) {
+                        firingActive = true;
+                        stableTimer = 0.0;
+                    }
+                } else {
+                    stableTimer = 0.0;
+                }
+            } else {
+                if (!rtHeld && !rb) {
+                    firingActive = false;
+                    stableTimer = 0.0;
+                }
+            }
+
+            gatesOpen = firingActive;
+
+            double ip = 0.0;
+            double tp = 0.0;
+            if (firingActive) {
+                ip = RobotConfig.INTAKE_POWER;
+                tp = RobotConfig.TELEOP_TRANSFER_POWER;
+            } else if (ltReverse) {
+                ip = 0.0;
+                tp = RobotConfig.TRANSFER_REVERSE_POWER;
+            } else if (lb) {
+                ip = RobotConfig.INTAKE_POWER;
+                tp = RobotConfig.TELEOP_TRANSFER_POWER;
+            }
+
+            if (gp2LtReverse) ip = -RobotConfig.GP2_REVERSE_POWER;
+            if (gp2RtReverse) tp = -RobotConfig.GP2_REVERSE_POWER;
+
+            intakePower = ip;
+            transferPower = tp;
         }
     }
 }
