@@ -17,6 +17,7 @@ import org.firstinspires.ftc.teamcode.v2.localization.HybridLocalizer;
 import org.firstinspires.ftc.teamcode.v2.shooting.ChassisAimController;
 import org.firstinspires.ftc.teamcode.v2.shooting.ShotModel;
 import org.firstinspires.ftc.teamcode.v2.shooting.ShotModel.ShotSolution;
+import org.firstinspires.ftc.teamcode.v2.shooting.Teleop01ShooterLogic;
 import org.firstinspires.ftc.teamcode.v2.subsystems.DriveSubsystem;
 import org.firstinspires.ftc.teamcode.v2.subsystems.ShooterMechanism;
 
@@ -28,17 +29,17 @@ import java.util.Locale;
  *
  * Modes:
  *   - 调参试射模式 (Default):
- *       D-pad Up/Down   -> 小俯仰 smallPitch (±0.01, 支持长按连发)
- *       D-pad Left/Right-> 大俯仰 bigPitch   (±0.01, 支持长按连发)
- *       LB / RB         -> 飞轮转速 targetRpm (±25 RPM, 支持长按连发)
+ *       D-pad Up/Down   -> 小俯仰 smallPitch (±0.005, 支持长按连发)
+ *       D-pad Left/Right-> 大俯仰 bigPitch   (±0.005, 支持长按连发)
+ *       LB / RB         -> 飞轮转速 targetRpm (±5 RPM, 支持长按连发)
  *       Right Stick X   -> 绕麦轮中心旋转 (0.42); Left Stick X -> 微调慢转 (0.18)
  *       R3              -> 自动预瞄 (基于旋转后小球发射点不动点求解)
- *       RT              -> 锁航向 + 12V电压补偿起转 + 试射
+ *       RT              -> 锁航向 + Teleop01同款飞轮PD+kF + 试射(>=0.85触发, <0.50松手停)
  *       A               -> 保存试射点至 SD calibration.json
  *       X               -> 切换进入【选格模式】
  *       Y               -> 将当前车头设为正前 0° 并锚定当前格心
- *       LT              -> 进弹吸球 (Back + LT 反转吐球)
- *       Back (单按)     -> 切换待机热转 / 松手停转
+ *       LT              -> 进弹吸球 (1.0/0.9, Back + LT 反转吐球 -0.8)
+ *       Back (单按)     -> 切换待机持续热转(默认开) / 松手停转
  *       L3              -> 进入/退出 数据查看界面
  *   - 选格模式 (Press X to enter, D-pad moves cell, A/X confirms back to 调参试射):
  *       D-pad           -> 移动 3×6 地垫格子
@@ -49,17 +50,14 @@ public final class GridShotCalibrationOpMode extends LinearOpMode {
     private static final String TAG = "BioBuzzV2GridCal";
     private static final int COLUMNS = 3;
     private static final int ROWS = 6;
-    private static final double TRIGGER_THRESHOLD = 0.25;
     private static final double SPINUP_TIMEOUT_SEC = 5.5;
-    private static final double RPM_TOL_GRID = 100.0;
-    private static final double RPM_SETTLE_SEC = 0.12;
     private static final double MANUAL_TURN_SCALE = 0.42;
     private static final double FINE_TURN_SCALE = 0.18;
 
-    private static final double PITCH_STEP = 0.01;
-    private static final double RPM_STEP = 25.0;
-    private static final double HOLD_DELAY_SEC = 0.35;
-    private static final double HOLD_REPEAT_SEC = 0.08;
+    private static final double PITCH_STEP = 0.005;
+    private static final double RPM_STEP = 5.0;
+    private static final double HOLD_DELAY_SEC = 0.30;
+    private static final double HOLD_REPEAT_SEC = 0.05;
 
     private CalibrationStore store;
     private BatteryVoltage battery;
@@ -69,6 +67,7 @@ public final class GridShotCalibrationOpMode extends LinearOpMode {
     private ChassisAimController aimController;
     private ShotModel shotModel;
     private FlywheelCalibrationData fwCal;
+    private final Teleop01ShooterLogic.FlywheelLoop flywheelLoop = new Teleop01ShooterLogic.FlywheelLoop();
 
     private boolean rightHalf = false;
     private int col = 0;
@@ -76,7 +75,7 @@ public final class GridShotCalibrationOpMode extends LinearOpMode {
     private double targetRpm = RobotConfig.FLYWHEEL_DEFAULT_RPM;
     private double smallPitch = RobotConfig.DEFAULT_SMALL_PITCH;
     private double bigPitch = RobotConfig.DEFAULT_BIG_PITCH;
-    private boolean hotSpinIdle = false;
+    private boolean hotSpinIdle = true;
     private boolean gridSelectMode = false;
 
     private boolean preAiming = false;
@@ -88,7 +87,7 @@ public final class GridShotCalibrationOpMode extends LinearOpMode {
     private boolean cancelWaitRelease = false;
     private double lockedHeadingRad = 0.0;
     private double spinupDeadline = 0.0;
-    private double rpmReadySince = Double.NaN;
+    private double fireStableTimer = 0.0;
     private double feedSeconds = 0.0;
     private double shotReleaseRpm = Double.NaN;
 
@@ -146,10 +145,12 @@ public final class GridShotCalibrationOpMode extends LinearOpMode {
                 bigPitch = rightHalf ? fwCal.calBigPitchBlue : fwCal.calBigPitchRed;
                 shooter.setPitches(smallPitch, bigPitch);
 
-                telemetry.addLine("=== 787C 网格打点校准 (单手柄 · 小球发射点解算) ===");
+                telemetry.addLine("=== 787C 网格打点校准 (单手柄 · Teleop01同款发射逻辑) ===");
                 telemetry.addData("半场选择(左右键)", rightHalf ? "右半场 (4-6列 · 蓝方篮筐)" : "左半场 (1-3列 · 红方篮筐)");
                 telemetry.addData("俯仰舵机", "小=%.3f 大=%.3f (%s)", smallPitch, bigPitch, shooter.pitchServoStatus());
-                telemetry.addData("飞轮12V校准", shooter.getVoltageModelSummary());
+                telemetry.addData("飞轮控制", "Teleop01同款 PD+kF (kP=%.5f kD=%.5f kF=%.5f | 无压降缩放)",
+                        flywheelLoop.getKp(), flywheelLoop.getKd(), flywheelLoop.getKf());
+                telemetry.addData("射表/镜像", shotModel.summary());
                 telemetry.addData("电池电压", battery.measured() ? String.format(Locale.US, "%.2f V", battery.volts()) : "默认12V");
                 telemetry.addData("定位状态", "%s | %s", localizer.getStatus(), localizer.getFusionSummary());
                 telemetry.addData("SD 文件", "master:%s | backup:%s | records:%s (%d点)",
@@ -167,6 +168,8 @@ public final class GridShotCalibrationOpMode extends LinearOpMode {
             localizer.update();
             anchorSelectedCellCenter(0.0);
             loadCellExistingOrPredict();
+            flywheelLoop.resetAll();
+            shooter.setGatesOpen(false);
             shooter.setPitches(smallPitch, bigPitch);
 
             Gamepad prevG1 = new Gamepad(), currG1 = new Gamepad();
@@ -203,8 +206,10 @@ public final class GridShotCalibrationOpMode extends LinearOpMode {
                     RobotLog.ww(TAG, "Grid cal loop recovered: %s", loopFailure.toString());
                     drive.stop();
                     shooter.stopAll();
+                    flywheelLoop.reset();
                     shooting = false;
                     preAiming = false;
+                    fireStableTimer = 0.0;
                 }
             }
         } catch (RuntimeException fatalGuard) {
@@ -219,7 +224,7 @@ public final class GridShotCalibrationOpMode extends LinearOpMode {
         if (!curr.start && curr.b && !prev.b) {
             if (shooting) {
                 finishShot(false, "试射已取消");
-                cancelWaitRelease = curr.right_trigger > TRIGGER_THRESHOLD;
+                cancelWaitRelease = curr.right_trigger >= Teleop01ShooterLogic.RT_RELEASE_THRESHOLD;
                 return;
             }
             if (preAiming) {
@@ -400,13 +405,14 @@ public final class GridShotCalibrationOpMode extends LinearOpMode {
             return;
         }
 
-        // RT: Start trial shot
-        boolean rtPressed = curr.right_trigger > TRIGGER_THRESHOLD;
-        if (!rtPressed) {
+        // RT: Start trial shot (Teleop01 thresholds: >= 0.85 fire, < 0.50 release)
+        if (curr.right_trigger < Teleop01ShooterLogic.RT_RELEASE_THRESHOLD) {
             cancelWaitRelease = false;
             return;
         }
-        if (!cancelWaitRelease && prev.right_trigger <= TRIGGER_THRESHOLD) {
+        if (!cancelWaitRelease
+                && curr.right_trigger >= Teleop01ShooterLogic.RT_FIRE_THRESHOLD
+                && prev.right_trigger < Teleop01ShooterLogic.RT_FIRE_THRESHOLD) {
             beginShot(now);
         }
     }
@@ -454,20 +460,27 @@ public final class GridShotCalibrationOpMode extends LinearOpMode {
         aimController.reset();
         shooting = true;
         firedThisPress = false;
-        rpmReadySince = Double.NaN;
+        fireStableTimer = 0.0;
+        flywheelLoop.resetLatchIfOutsideEnterBand(targetRpm);
         feedSeconds = 0.0;
         shotReleaseRpm = Double.NaN;
         spinupDeadline = now + SPINUP_TIMEOUT_SEC;
         pendingRecord = null;
-        status = "锁向稳姿并起转飞轮中...";
+        status = "锁向稳姿并按Teleop01起转飞轮中...";
     }
 
     private void updateMotionAndShooting(Gamepad curr, double now, double dt) {
         // Always apply live smallPitch & bigPitch every frame
         shooter.setPitches(smallPitch, bigPitch);
 
+        // Always drive flywheel using Teleop01's exact raw PD+kF loop & hysteresis latch
+        double desiredRpm = (shooting || hotSpinIdle) ? targetRpm : 0.0;
+        double fwPower = flywheelLoop.step(desiredRpm, shooter.readRawRpm(), dt);
+        shooter.setFlywheelRawPower(fwPower);
+
         if (shooting) {
-            boolean triggerHeld = !dataViewMode && !curr.start && curr.right_trigger > TRIGGER_THRESHOLD;
+            boolean triggerHeld = !dataViewMode && !curr.start
+                    && curr.right_trigger >= Teleop01ShooterLogic.RT_RELEASE_THRESHOLD;
             if (!triggerHeld) {
                 finishShot(firedThisPress, firedThisPress ? null : "松开 RT 取消试射");
                 return;
@@ -479,24 +492,29 @@ public final class GridShotCalibrationOpMode extends LinearOpMode {
                     : 0.0;
             drive.driveRobot(0.0, 0.0, turnCcw, 0.55, RobotConfig.ENABLE_CHASSIS_VOLTAGE_COMP);
 
-            shooter.updateFlywheel(targetRpm, dt);
-            double rpmErr = Math.abs(targetRpm - shooter.getFilteredRpm());
-            boolean atRpm = rpmErr <= RPM_TOL_GRID;
-            if (atRpm) {
-                if (!Double.isFinite(rpmReadySince)) rpmReadySince = now;
-            } else {
-                rpmReadySince = Double.NaN;
-            }
-            boolean rpmSettled = Double.isFinite(rpmReadySince) && (now - rpmReadySince) >= RPM_SETTLE_SEC;
+            boolean rpmReady = flywheelLoop.isRpmReadyLatched();
             boolean headingReady = !localizer.isHeadingUsable() || aimController.isAimReadyToFire();
 
             if (!firedThisPress) {
-                if (rpmSettled && headingReady) {
-                    firedThisPress = true;
-                    shotReleaseRpm = shooter.getFilteredRpm();
-                    pendingRecord = buildCurrentPointRecord(false);
-                } else if (now >= spinupDeadline) {
-                    finishShot(false, "起转或稳姿超时，请重试");
+                if (rpmReady && headingReady) {
+                    fireStableTimer += dt;
+                    if (fireStableTimer >= Teleop01ShooterLogic.ENTER_STABLE_TIME) {
+                        firedThisPress = true;
+                        fireStableTimer = 0.0;
+                        shotReleaseRpm = flywheelLoop.getFilteredRpm();
+                        pendingRecord = buildCurrentPointRecord(false);
+                    }
+                } else {
+                    fireStableTimer = 0.0;
+                    if (now >= spinupDeadline) {
+                        finishShot(false, "起转或稳姿超时，请重试");
+                        cancelWaitRelease = true;
+                        return;
+                    }
+                }
+            } else {
+                if (localizer.isHeadingUsable() && aimController.isOutsideAbortAngle()) {
+                    finishShot(true, null);
                     cancelWaitRelease = true;
                     return;
                 }
@@ -505,7 +523,9 @@ public final class GridShotCalibrationOpMode extends LinearOpMode {
             if (firedThisPress) {
                 feedSeconds += dt;
                 shooter.setGatesOpen(true);
-                shooter.setIntakeTransfer(RobotConfig.INTAKE_POWER, RobotConfig.TRANSFER_POWER);
+                shooter.setIntakeTransfer(
+                        Teleop01ShooterLogic.INTAKE_FEED_POWER,
+                        Teleop01ShooterLogic.TRANSFER_FEED_POWER);
             } else {
                 shooter.setGatesOpen(false);
                 shooter.setIntakeTransfer(0.0, 0.0);
@@ -541,14 +561,18 @@ public final class GridShotCalibrationOpMode extends LinearOpMode {
             }
         }
 
-        shooter.updateFlywheel(hotSpinIdle ? targetRpm : 0.0, dt);
         shooter.setGatesOpen(false);
 
-        // Single-gamepad ball loading / unjamming: LT = load, Back+LT = reverse
+        // Single-gamepad ball loading / unjamming: LT = load (Teleop01 1.0/0.9), Back+LT = reverse (-0.8/-0.8)
         boolean ltActive = !curr.start && curr.left_trigger > 0.2;
         if (ltActive) {
-            double dir = curr.back ? -RobotConfig.GP2_REVERSE_POWER : 1.0;
-            shooter.setIntakeTransfer(dir, dir);
+            if (curr.back) {
+                shooter.setIntakeTransfer(-RobotConfig.GP2_REVERSE_POWER, -RobotConfig.GP2_REVERSE_POWER);
+            } else {
+                shooter.setIntakeTransfer(
+                        Teleop01ShooterLogic.INTAKE_FEED_POWER,
+                        Teleop01ShooterLogic.TRANSFER_FEED_POWER);
+            }
         } else {
             shooter.setIntakeTransfer(0.0, 0.0);
         }
@@ -557,10 +581,14 @@ public final class GridShotCalibrationOpMode extends LinearOpMode {
     private void finishShot(boolean keepPending, String msg) {
         shooting = false;
         firedThisPress = false;
+        fireStableTimer = 0.0;
         drive.stop();
         shooter.setGatesOpen(false);
         shooter.setIntakeTransfer(0.0, 0.0);
-        if (!hotSpinIdle) shooter.updateFlywheel(0.0, 0.02);
+        if (!hotSpinIdle) {
+            flywheelLoop.reset();
+            shooter.setFlywheelRawPower(0.0);
+        }
         if (keepPending && pendingRecord != null) {
             status = String.format(Locale.US, "供弹 %.2fs (放行%.0f RPM), 命中按 A 保存!", feedSeconds, shotReleaseRpm);
         } else {
@@ -642,10 +670,19 @@ public final class GridShotCalibrationOpMode extends LinearOpMode {
                 launchR, launchF, launchR - mecR, launchF - mecF);
         telemetry.addData("车头 / 射球方向", "%+.1f° / %+.1f° | %s",
                 Math.toDegrees(hdgRad), Math.toDegrees(bearingRad), localizer.getFusionSummary());
-        telemetry.addData("飞轮 / 电压", "%.0f / %.0f RPM | FF %.2fV 输出 %.2fV | 电池 %.2fV (%s)",
-                shooter.getFilteredRpm(), targetRpm, shooter.getFeedforwardVolts(),
-                shooter.getDeliveredVolts(), battery.volts(), hotSpinIdle ? "热转" : "停转");
-        telemetry.addData("飞轮12V标定", shooter.getVoltageModelSummary());
+        telemetry.addData("飞轮(Teleop01同款)", "%.0f / %.0f RPM | 锁存:%s | 输出功率 %.2f (%s)",
+                flywheelLoop.getFilteredRpm(), targetRpm,
+                flywheelLoop.isRpmReadyLatched() ? "✅" : "❌",
+                flywheelLoop.getLastPower(),
+                hotSpinIdle ? "热转" : "停转");
+        telemetry.addData("发射参数/逻辑", "进弹%.1f 中转%.2f | RT>=%.2f射(<%.2f停) 稳定%.2fs | 电池%.2fV",
+                Teleop01ShooterLogic.INTAKE_FEED_POWER, Teleop01ShooterLogic.TRANSFER_FEED_POWER,
+                Teleop01ShooterLogic.RT_FIRE_THRESHOLD, Teleop01ShooterLogic.RT_RELEASE_THRESHOLD,
+                Teleop01ShooterLogic.ENTER_STABLE_TIME, battery.volts());
+        telemetry.addData("射表虚拟篮筐", "%s | 目标(前%.1f, 右%.1f)",
+                shotModel.summary(),
+                shotModel.getVirtualGoalForwardIn(rightHalf),
+                shotModel.getVirtualGoalRightIn(rightHalf));
         telemetry.addData("俯仰舵机", "小=%.3f 大=%.3f (%s)", smallPitch, bigPitch, shooter.pitchServoStatus());
         telemetry.addData("状态", status);
 
@@ -668,7 +705,7 @@ public final class GridShotCalibrationOpMode extends LinearOpMode {
         if (gridSelectMode) {
             telemetry.addLine("选格: 方向键移动格子 | A/X确认进调参 | Y标/解不可达 | L3看数据");
         } else {
-            telemetry.addLine("调参: 上下小俯仰(±0.01) 左右大俯仰 LB/RB±25RPM 摇杆转 R3预瞄 RT射 A存 Y归0° LT吸(Back+LT退) Back热转 X选格");
+            telemetry.addLine("调参: 上下小俯仰(±0.005) 左右大俯仰 LB/RB±5RPM 摇杆转 R3预瞄 RT射 A存 Y归0° LT吸(Back+LT退) Back热转 X选格");
         }
         telemetry.update();
     }

@@ -339,13 +339,15 @@ public final class ExperimentalPedroAuto extends LinearOpMode {
         double wait5Sec = resolveShootWaitSeconds(leg5);
         if (!runHoldShoot(wait5Sec, "路径5末PP航向射击(1s)", true)) return;
 
-        // 6. Path 6: lower shovel at halfway; at end enter intake mode -> 0.6 s open-loop 0.8 dash -> 0.5 s intake tail
+        // 6. Path 6: lower shovel 0.4 s before path end; at end enter intake mode -> 0.6 s open-loop 0.8 dash -> 0.5 s intake tail
         final boolean[] leg6ShovelDone = {false};
         shooter.setGatesOpen(false);
         shooter.setIntakeTransfer(0.0, 0.0);
         Path p6 = leg6.fromMeasuredPose(follower.pose());
         if (p6 != null) {
-            FollowStatus r6 = followPath(p6, leg6.endPose, LEG_TIMEOUT_SEC[5], "6/8 Path 6(半程降铲)",
+            double leadSec = Math.max(0.0, RobotConfig.AUTO_PATH6_SHOVEL_LEAD_SEC);
+            FollowStatus r6 = followPath(p6, leg6.endPose, LEG_TIMEOUT_SEC[5],
+                    String.format(Locale.US, "6/8 Path 6(末前%.2fs降铲)", leadSec),
                     false, null, 1, new ProgressCallback() {
                         @Override public void onProgressReached() {
                             if (!leg6ShovelDone[0]) {
@@ -353,7 +355,7 @@ public final class ExperimentalPedroAuto extends LinearOpMode {
                                 shooter.setShovelHigh(false);
                             }
                         }
-                    }, RobotConfig.AUTO_PATH6_SHOVEL_FRACTION);
+                    }, 1.0, leadSec);
             if (r6 == FollowStatus.STOPPED) return;
         }
         if (!leg6ShovelDone[0]) shooter.setShovelHigh(false);
@@ -400,9 +402,31 @@ public final class ExperimentalPedroAuto extends LinearOpMode {
                 && (Maths.time() - matchStartTime) < RobotConfig.AUTO_TIME_LIMIT_SEC;
     }
 
+    /**
+     * Estimates remaining seconds before the robot comes to rest at the end of the active curve.
+     * Under constant-deceleration braking (v -> 0 over rem), t_rem = 2 * rem / v is exact.
+     * Applies a physical braking-speed floor so low-speed final settle still triggers cleanly.
+     */
+    public static double estimateRemainingBrakeSeconds(double remIn, double speedIps, double leadSec) {
+        if (!Double.isFinite(remIn) || remIn <= 0.0) return 0.0;
+        double safeSpeed = (Double.isFinite(speedIps) && speedIps > 0.0) ? speedIps : 0.0;
+        double safeLead = (Double.isFinite(leadSec) && leadSec > 0.0) ? leadSec : 0.0;
+        double minBrakingSpeed = 0.5 * Math.max(10.0, RobotConfig.PEDRO_NAT_FWD_DECEL) * safeLead;
+        double effSpeed = Math.max(safeSpeed, Math.max(1.0, minBrakingSpeed));
+        return (2.0 * remIn) / effSpeed;
+    }
+
     private FollowStatus followPath(Path path, Pose finalTarget, double timeoutSec, String label,
                                     boolean preSpinFlywheel, Pose preSpinTargetPedroPose,
                                     int segmentCount, ProgressCallback progressCallback, double triggerFraction) {
+        return followPath(path, finalTarget, timeoutSec, label, preSpinFlywheel,
+                preSpinTargetPedroPose, segmentCount, progressCallback, triggerFraction, -1.0);
+    }
+
+    private FollowStatus followPath(Path path, Pose finalTarget, double timeoutSec, String label,
+                                    boolean preSpinFlywheel, Pose preSpinTargetPedroPose,
+                                    int segmentCount, ProgressCallback progressCallback,
+                                    double triggerFraction, double triggerLeadSec) {
         stageStatus = label;
         double legStart = Maths.time();
         double stalledSince = Double.NaN;
@@ -458,16 +482,6 @@ public final class ExperimentalPedroAuto extends LinearOpMode {
                 double rem = activeCurve != null ? activeCurve.remainingDistance(tParam) : 0.0;
                 double len = activeCurve != null ? activeCurve.length() : 0.0;
 
-                if (!progressFired && progressCallback != null) {
-                    boolean thresholdReached = follower.holding()
-                            || (curIdx > lastSegmentIdx)
-                            || (curIdx == lastSegmentIdx && activeCurve != null && len > 1e-3 && rem <= remFractionLimit * len);
-                    if (thresholdReached) {
-                        progressFired = true;
-                        progressCallback.onProgressReached();
-                    }
-                }
-
                 Pose curPose = follower.pose();
                 Velocity curVel = follower.velocity();
                 if (curPose == null || curVel == null) continue;
@@ -475,6 +489,25 @@ public final class ExperimentalPedroAuto extends LinearOpMode {
                 double headErr = Math.abs(Maths.wrap(finalTarget.heading() - curPose.heading()));
                 double speed = curVel.toVector2D().magnitude();
                 double yawDegS = Math.toDegrees(Math.abs(curVel.omega));
+
+                if (!progressFired && progressCallback != null) {
+                    boolean thresholdReached;
+                    if (triggerLeadSec >= 0.0) {
+                        thresholdReached = follower.holding()
+                                || (curIdx > lastSegmentIdx)
+                                || (curIdx == lastSegmentIdx && activeCurve != null && len > 1e-3
+                                        && estimateRemainingBrakeSeconds(rem, speed, triggerLeadSec) <= triggerLeadSec);
+                    } else {
+                        thresholdReached = follower.holding()
+                                || (curIdx > lastSegmentIdx)
+                                || (curIdx == lastSegmentIdx && activeCurve != null && len > 1e-3
+                                        && rem <= remFractionLimit * len);
+                    }
+                    if (thresholdReached) {
+                        progressFired = true;
+                        progressCallback.onProgressReached();
+                    }
+                }
 
                 boolean onLastSegment = follower.holding() || curIdx >= lastSegmentIdx;
                 boolean nearEnd = follower.holding() || (onLastSegment && rem <= RobotConfig.AUTO_POS_TOL_IN);

@@ -203,7 +203,7 @@ public final class RobotConfig {
     public static double AUTO_DEFAULT_SHOOT_WAIT_SEC = 1.0;
     public static double AUTO_PATH4_SHOVEL_FRACTION = 0.25;
     public static double AUTO_PATH5_SHOVEL_FRACTION = 0.25;
-    public static double AUTO_PATH6_SHOVEL_FRACTION = 0.50;
+    public static double AUTO_PATH6_SHOVEL_LEAD_SEC = 0.4;
     public static double AUTO_FIXED_RPM = 3600.0;
     public static double AUTO_FIXED_SMALL_PITCH = 0.47;
     public static double AUTO_FIXED_BIG_PITCH = 0.15;

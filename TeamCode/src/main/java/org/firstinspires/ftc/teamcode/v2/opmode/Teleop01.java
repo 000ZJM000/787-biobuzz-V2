@@ -11,6 +11,7 @@ import com.qualcomm.robotcore.hardware.Servo;
 import com.qualcomm.robotcore.util.RobotLog;
 
 import org.firstinspires.ftc.teamcode.v2.config.CalibrationStore;
+import org.firstinspires.ftc.teamcode.v2.config.CalibrationStore.FlywheelCalibrationData;
 import org.firstinspires.ftc.teamcode.v2.config.RobotConfig;
 import org.firstinspires.ftc.teamcode.v2.config.RobotStateStorage;
 import org.firstinspires.ftc.teamcode.v2.core.BatteryVoltage;
@@ -18,6 +19,11 @@ import org.firstinspires.ftc.teamcode.v2.core.ControlLoop;
 import org.firstinspires.ftc.teamcode.v2.handoff.AutoTeleOpHandoff;
 import org.firstinspires.ftc.teamcode.v2.handoff.AutoTeleOpHandoff.Alliance;
 import org.firstinspires.ftc.teamcode.v2.localization.HybridLocalizer;
+import org.firstinspires.ftc.teamcode.v2.shooting.ChassisAimController;
+import org.firstinspires.ftc.teamcode.v2.shooting.ShotModel;
+import org.firstinspires.ftc.teamcode.v2.shooting.ShotModel.ShotSolution;
+import org.firstinspires.ftc.teamcode.v2.shooting.Teleop01ShooterLogic;
+import org.firstinspires.ftc.teamcode.v2.subsystems.DriveSubsystem;
 
 import java.util.Locale;
 
@@ -110,14 +116,12 @@ public class Teleop01 extends OpMode {
     private boolean prevUp1, prevDown1, prevLeft1, prevRight1;
 
     // gamepad2
-    private boolean prevA2, prevB2, prevX2, prevY2;
+    private boolean prevA2, prevB2, prevY2;
     private boolean prevUp2, prevDown2, prevLeft2, prevRight2;
     private boolean prevLB2, prevRB2;
 
     private boolean gp2LTReverseActive = false;
     private boolean gp2RTReverseActive = false;
-
-    private boolean useTable = false;
 
     private static final double TUNER_RPM_STEP         = 5.0;
     private static final double TUNER_SMALL_PITCH_STEP = 0.005;
@@ -157,6 +161,13 @@ public class Teleop01 extends OpMode {
 
     private double currentTargetX = 0.0, currentTargetY = 0.0;
     private int currentTargetIdx = 0;
+
+    /* ==================== V2 独立自瞄模块 (LT 自瞄，与 RT 射击完全解耦) ==================== */
+    private static final double LT_AIM_THRESHOLD = Teleop01ShooterLogic.LT_AIM_THRESHOLD;
+    private ChassisAimController v2AimController;
+    private ShotModel shotModel;
+    private boolean v2RightBlueGoal = false;
+    private ShotSolution lastV2Solution = null;
 
     /* ==================== 静态几何辅助 (便于离线单元测试) ==================== */
 
@@ -211,6 +222,10 @@ public class Teleop01 extends OpMode {
         controlLoop = new ControlLoop(hardwareMap);
         localizer.attachExisting();
 
+        v2AimController = new ChassisAimController();
+        v2AimController.loadFrom(store.readChassisPid());
+        shotModel = new ShotModel(store);
+
         poseInitialized = false;
         startedTeleOp = false;
         driverHeadingOffset = 0.0;
@@ -259,6 +274,7 @@ public class Teleop01 extends OpMode {
                 Math.toDegrees(localizer.getHeadingRad()));
         telemetry.addData("电池电压", battery != null && battery.measured()
                 ? String.format(Locale.US, "%.2f V", battery.volts()) : "未测");
+        telemetry.addData("V2射表模型", shotModel != null ? shotModel.summary() : "未加载");
         telemetry.addLine("提示：若无自动接续，放左后角车头朝前按 START；INIT中按B放弃接续");
         telemetry.update();
     }
@@ -279,6 +295,17 @@ public class Teleop01 extends OpMode {
 
         lastTime = getRuntime();
         loadCalibration();
+        if (store != null) {
+            store.reloadFromDisk();
+            store.applyOverridesToRobotConfig();
+            if (v2AimController != null) v2AimController.loadFrom(store.readChassisPid());
+            shotModel = new ShotModel(store);
+        }
+        v2RightBlueGoal = (AutoTeleOpHandoff.alliance() == Alliance.BLUE
+                || localizer.getRightIn() >= RobotConfig.HALF_FIELD_DIVIDER_RIGHT_IN);
+        lastV2Solution = null;
+        if (v2AimController != null) v2AimController.reset();
+
         applyPitch(smallPitchPos, bigPitchPos);
         applyShovel(shovelHigh);
         headingLockActive = false;
@@ -308,7 +335,6 @@ public class Teleop01 extends OpMode {
             prevRB2 = gamepad2.right_bumper;
             prevA2 = gamepad2.a;
             prevB2 = gamepad2.b;
-            prevX2 = gamepad2.x;
             prevY2 = gamepad2.y;
         }
     }
@@ -360,6 +386,20 @@ public class Teleop01 extends OpMode {
             updateTunerFromGamepad2();
             updateShooterPdFromGamepad1();
 
+            double lt = gamepad1 != null ? gamepad1.left_trigger : 0.0;
+            double rt = gamepad1 != null ? gamepad1.right_trigger : 0.0;
+            boolean ltAiming = lt > LT_AIM_THRESHOLD;
+
+            double[] launchPt = localizer.getSmallBallLaunchPointIn();
+            double launchFwdIn = launchPt[0];
+            double launchLeftIn = launchPt[1];
+            double launchRightIn = -launchLeftIn;
+            if (!v2RightBlueGoal) {
+                if (launchRightIn > RobotConfig.GOAL_SWITCH_TO_BLUE_RIGHT_IN) v2RightBlueGoal = true;
+            } else {
+                if (launchRightIn < RobotConfig.GOAL_SWITCH_TO_RED_RIGHT_IN) v2RightBlueGoal = false;
+            }
+
             /* ============ 2. 参数来源 ============ */
             if (currentTargetIdx == 0) {
                 targetRPM = calRpmRed;
@@ -371,19 +411,47 @@ public class Teleop01 extends OpMode {
                 bigPitchPos = calBigPitchBlue;
             }
 
-            /* ============ 3. 底盘 + 自瞄/航向锁定 ============ */
+            FlywheelCalibrationData v2Fallback = new FlywheelCalibrationData(
+                    targetRPM, kP, 0.0, kD, kF,
+                    calRpmRed, calRpmBlue,
+                    calSmallPitchRed, calSmallPitchBlue,
+                    calBigPitchRed, calBigPitchBlue);
+            lastV2Solution = shotModel != null
+                    ? shotModel.solveForLaunchPoint(launchFwdIn, launchLeftIn, v2RightBlueGoal, v2Fallback)
+                    : null;
+            if (ltAiming && lastV2Solution != null && lastV2Solution.fromModel) {
+                targetRPM = clamp(lastV2Solution.targetRpm, 0.0, 6000.0);
+                smallPitchPos = clamp(lastV2Solution.smallPitch, PITCH_MIN, PITCH_MAX);
+                bigPitchPos = clamp(lastV2Solution.bigPitch, PITCH_MIN, PITCH_MAX);
+            }
+
+            /* ============ 3. 底盘 + LT独立自瞄 / 航向锁定 ============ */
             double drive  = gamepad1 != null ? deadzone(-gamepad1.left_stick_y) : 0.0;
             double strafe = gamepad1 != null ? deadzone( gamepad1.left_stick_x) : 0.0;
             double turn   = gamepad1 != null ? deadzone( gamepad1.right_stick_x) : 0.0;
 
-            boolean rtAiming = gamepad1 != null && gamepad1.right_trigger > RT_AIM_THRESHOLD;
-            boolean aimActive = rtAiming && localizer.isPoseValidForAim();
+            boolean v2AimActive = ltAiming && localizer.isPoseValidForAim()
+                    && lastV2Solution != null && v2AimController != null;
 
-            if (aimActive) {
+            double fl, fr, bl, br;
+            if (v2AimActive) {
+                resetAimPID();
                 headingLockActive = false;
-                double aimHeading = normalizeAngle(fieldHeading + Math.PI);
-                turn = computeAimTurn(px, py, currentTargetX, currentTargetY, aimHeading, dt);
+                double v2TurnCcw = v2AimController.updateTurn(
+                        lastV2Solution.targetChassisHeadingRad, fieldHeading, yawRate, dt, battery);
+                double[] robotCmd = computeFieldCentricRobotDrive(drive, strafe, driveHeading);
+                double driveRobot = robotCmd[0];
+                double strafeRobot = robotCmd[1];
+                double[] wheels = DriveSubsystem.computeWheelPowers(
+                        driveRobot, -strafeRobot, v2TurnCcw,
+                        RobotConfig.smallBallLaunchForwardIn(), RobotConfig.smallBallLaunchLeftIn(),
+                        1.0, 1.0);
+                fl = wheels[0];
+                bl = wheels[1];
+                fr = wheels[2];
+                br = wheels[3];
             } else {
+                if (v2AimController != null) v2AimController.reset();
                 resetAimPID();
 
                 boolean turnInput = Math.abs(turn) > 0.0;
@@ -405,23 +473,23 @@ public class Teleop01 extends OpMode {
                 } else {
                     headingLockActive = false;
                 }
-            }
 
-            double[] robotCmd = computeFieldCentricRobotDrive(drive, strafe, driveHeading);
-            double driveRobot = robotCmd[0];
-            double strafeRobot = robotCmd[1];
+                double[] robotCmd = computeFieldCentricRobotDrive(drive, strafe, driveHeading);
+                double driveRobot = robotCmd[0];
+                double strafeRobot = robotCmd[1];
 
-            double fl = driveRobot + strafeRobot + turn;
-            double fr = driveRobot - strafeRobot - turn;
-            double bl = driveRobot - strafeRobot + turn;
-            double br = driveRobot + strafeRobot - turn;
-            double max = Math.max(Math.max(Math.abs(fl), Math.abs(fr)),
-                    Math.max(Math.abs(bl), Math.abs(br)));
-            if (max > 1.0) {
-                fl /= max;
-                fr /= max;
-                bl /= max;
-                br /= max;
+                fl = driveRobot + strafeRobot + turn;
+                fr = driveRobot - strafeRobot - turn;
+                bl = driveRobot - strafeRobot + turn;
+                br = driveRobot + strafeRobot - turn;
+                double max = Math.max(Math.max(Math.abs(fl), Math.abs(fr)),
+                        Math.max(Math.abs(bl), Math.abs(br)));
+                if (max > 1.0) {
+                    fl /= max;
+                    fr /= max;
+                    bl /= max;
+                    br /= max;
+                }
             }
 
             setMotorPower(frontLeft, fl);
@@ -440,7 +508,7 @@ public class Teleop01 extends OpMode {
             setMotorPower(shooter0, sPower);
             setMotorPower(shooter1, sPower);
 
-            /* ============ 6. 发射锁存状态机 ============ */
+            /* ============ 6. 发射锁存状态机（RT独立射击，无任何自瞄互锁） ============ */
             double rpmAbsErr = Math.abs(sErr);
 
             if (rpmReadyLatched) {
@@ -449,13 +517,12 @@ public class Teleop01 extends OpMode {
                 if (rpmAbsErr < RPM_ENTER_ERR) rpmReadyLatched = true;
             }
 
-            double rt = gamepad1 != null ? gamepad1.right_trigger : 0.0;
             boolean rbFire = gamepad1 != null && gamepad1.right_bumper;
             boolean rtFireRequest = rt >= RT_FIRE_THRESHOLD;
             boolean rtHeld        = rt >= RT_RELEASE_THRESHOLD;
 
             if (!firingActive) {
-                boolean enterable = rtFireRequest && rpmReadyLatched && Math.abs(lastAimErrorRad) < 0.07;
+                boolean enterable = rtFireRequest && rpmReadyLatched;
                 if (enterable || (rbFire && rpmReadyLatched)) {
                     stableTimer += dt;
                     if (stableTimer >= ENTER_STABLE_TIME || (rbFire && rpmReadyLatched)) {
@@ -475,16 +542,12 @@ public class Teleop01 extends OpMode {
             setServoPos(smallGateServo, firingActive ? GATE_SMALL_OPEN : GATE_SMALL_CLOSED);
             setServoPos(bigGateServo, firingActive ? GATE_BIG_OPEN : GATE_BIG_CLOSED);
 
-            boolean lbHeld    = gamepad1 != null && gamepad1.left_bumper;
-            boolean ltReverse = gamepad1 != null && gamepad1.left_trigger > TRIGGER_DEADZONE;
+            boolean lbHeld = gamepad1 != null && gamepad1.left_bumper;
 
             double intakePower = 0.0, transferPower = 0.0;
             if (firingActive) {
                 intakePower = RobotConfig.INTAKE_POWER;
                 transferPower = RobotConfig.TELEOP_TRANSFER_POWER;
-            } else if (ltReverse) {
-                intakePower = 0.0;
-                transferPower = TRANSFER_REVERSE_POWER;
             } else if (lbHeld) {
                 intakePower = RobotConfig.INTAKE_POWER;
                 transferPower = RobotConfig.TELEOP_TRANSFER_POWER;
@@ -507,6 +570,7 @@ public class Teleop01 extends OpMode {
                     driverHeadingOffset = 0.0;
                     headingLockActive = false;
                     headingLockTarget = localizer.getHeadingRad();
+                    if (v2AimController != null) v2AimController.reset();
                 }
                 prevStart = gamepad1.start;
 
@@ -529,10 +593,16 @@ public class Teleop01 extends OpMode {
             telemetry.addData("位置 / 融合", "前 %.1f, 右 %.1f | 车头 %+.1f° | %s",
                     px, py, Math.toDegrees(fieldHeading), localizer.getFusionSummary());
             telemetry.addData("到目标距离", "%.1f in", bestDist);
-            telemetry.addData("Table 模式", useTable ? "★ 开 ★ (X 切换)" : "关 (X 切换)");
 
-            telemetry.addData("RT", "%.2f", rt);
-            telemetry.addData("自瞄(RT>0.5)", aimActive ? "★ 开 ★" : "关");
+            telemetry.addData("LT / RT", "%.2f / %.2f (LT自瞄 | RT独立射击，无互锁)", lt, rt);
+            telemetry.addData("LT 自瞄", ltAiming
+                    ? (v2AimActive
+                            ? String.format(Locale.US, "★开(%s)★ %s | %s",
+                                    v2RightBlueGoal ? "蓝右" : "红左",
+                                    v2AimController.waitingReason(),
+                                    lastV2Solution != null ? lastV2Solution.description : "")
+                            : "★等待有效定位★")
+                    : String.format(Locale.US, "关(纯手动底盘) | 射表:%s", shotModel != null ? shotModel.summary() : "无"));
             telemetry.addData("航向锁定", headingLockActive ? "🔒 锁定" : "未激活");
             telemetry.addData("转速就绪锁存", rpmReadyLatched ? "✅" : "❌");
             telemetry.addData("发射中", firingActive ? "★ 是 ★" : "否");
@@ -628,8 +698,6 @@ public class Teleop01 extends OpMode {
             kF = clamp(kF - TUNER_SHOOTER_PD_STEP, SHOOTER_KF_MIN, SHOOTER_KF_MAX);
         }
 
-        if (gp2.x && !prevX2) useTable = !useTable;
-
         prevUp2    = gp2.dpad_up;
         prevDown2  = gp2.dpad_down;
         prevLeft2  = gp2.dpad_left;
@@ -638,7 +706,6 @@ public class Teleop01 extends OpMode {
         prevRB2    = gp2.right_bumper;
         prevA2     = gp2.a;
         prevB2     = gp2.b;
-        prevX2     = gp2.x;
         prevY2     = gp2.y;
     }
 

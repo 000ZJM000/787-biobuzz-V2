@@ -321,7 +321,8 @@ public final class ShooterMechanism {
         }
     }
 
-    private double readRawRpm() {
+    /** Reads unsigned flywheel RPM directly from shooter0 encoder without applying closed-loop control. */
+    public double readRawRpm() {
         if (shooter0 == null) return 0.0;
         try {
             double vel = shooter0.getVelocity();
@@ -330,6 +331,16 @@ public final class ShooterMechanism {
         } catch (RuntimeException failure) {
             return filteredRpm;
         }
+    }
+
+    /** Writes raw motor power directly to both flywheel motors (no 12 V battery scaling). */
+    public void setFlywheelRawPower(double power) {
+        double p = Maths.clip(power, -1.0, 1.0);
+        double vBat = Math.max(BatteryVoltage.MIN_SAFE_VOLTS, battery.volts());
+        lastNominalPower = p;
+        lastDeliveredVolts = p * vBat;
+        lastAppliedPower = p;
+        writeFlywheelPower(p);
     }
 
     private void writeFlywheelPower(double power) {

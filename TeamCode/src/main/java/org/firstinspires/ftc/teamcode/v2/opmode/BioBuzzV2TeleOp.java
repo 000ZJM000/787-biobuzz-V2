@@ -151,13 +151,14 @@ public final class BioBuzzV2TeleOp extends LinearOpMode {
                     double[] launchPt = localizer.getSmallBallLaunchPointIn();
                     double launchFwdIn = launchPt[0];
                     double launchLeftIn = launchPt[1];
+                    double launchRightIn = -launchLeftIn;
                     double rightIn = localizer.getRightIn();
 
                     // Half tracking for optional shotModel toggle (GP2 X)
                     if (!rightBlueGoal) {
-                        if (launchFwdIn > RobotConfig.GOAL_SWITCH_TO_BLUE_FORWARD_IN) rightBlueGoal = true;
+                        if (launchRightIn > RobotConfig.GOAL_SWITCH_TO_BLUE_RIGHT_IN) rightBlueGoal = true;
                     } else {
-                        if (launchFwdIn < RobotConfig.GOAL_SWITCH_TO_RED_FORWARD_IN) rightBlueGoal = false;
+                        if (launchRightIn < RobotConfig.GOAL_SWITCH_TO_RED_RIGHT_IN) rightBlueGoal = false;
                     }
 
                     // 1. Gamepad1 actions (strictly Teleop01: NO auto-aim, NO RPM/pitch/PID tuning)
